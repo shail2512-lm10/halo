@@ -1,0 +1,84 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from competition.swarm_eval import grade
+from competition.swarm_eval_client import VllmGenerator
+from competition.swarm_eval_report import paired_report
+
+
+def test_paired_intervals_resample_problems_with_all_seeds_together():
+    rows = [
+        {
+            "platform": "fixture",
+            "question_id": str(problem),
+            "difficulty": "hard",
+            "seed": seed,
+            "checkpoint": checkpoint,
+            "workflow": workflow,
+            "passed": (problem == 1 and checkpoint == "after" and workflow == "swarm"),
+        }
+        for problem in (0, 1)
+        for seed in (42, 43, 44)
+        for checkpoint in ("before", "after")
+        for workflow in ("solo", "swarm")
+    ]
+    expected = {("fixture", str(i)): "hard" for i in (0, 1)}
+    report = paired_report(rows, expected, "before", "after", resamples=500)
+    hard = report["hard"]
+    assert hard["pass_at_1"]["trained_swarm"] == 0.5
+    assert hard["training_gain"]["mean"] == hard["collaboration_change"]["mean"] == 0.5
+    assert hard["training_gain"]["interval_95"] == [0.0, 1.0]
+    assert hard["per_seed"]["42"]["wins"] == 1
+    with pytest.raises(ValueError, match="incomplete"):
+        paired_report(rows[:-1], expected, "before", "after")
+    with pytest.raises(ValueError, match="duplicate"):
+        paired_report(rows + rows[:1], expected, "before", "after")
+
+
+def test_scorer_and_server_faults_cannot_become_model_verdicts():
+
+    tests = [{"input": "2", "output": "3", "testtype": "functional"}]
+    sandbox = Mock(isolated=False)
+    with pytest.raises(ValueError, match="isolated"):
+        grade(sandbox, "source", "candidate", tests, "increment", 6)
+    sandbox.run.assert_not_called()
+    sandbox.isolated = True
+    sandbox.run.return_value = SimpleNamespace(error="unavailable")
+    with pytest.raises(RuntimeError, match="unavailable"):
+        grade(sandbox, "source", "candidate", tests, "increment", 6)
+    sandbox.run.return_value = SimpleNamespace(error=None, timed_out=False, ok=True, stdout="unexpected output")
+    with pytest.raises(RuntimeError, match="usable verdict"):
+        grade(sandbox, "source", "candidate", tests, "increment", 6)
+
+
+def test_engine_requires_complete_token_trace_and_checkpoint_identity(monkeypatch):
+
+    choice = {
+        "message": {"content": "answer", "reasoning": "private"},
+        "finish_reason": "stop",
+        "logprobs": {"content": [{"token": "token_id:7", "logprob": -1.0}]},
+    }
+    payload = {
+        "model": "checkpoint",
+        "choices": [choice],
+        "prompt_token_ids": [1, 2],
+        "usage": {"completion_tokens": 1, "prompt_tokens": 2},
+    }
+    response = Mock()
+    response.json.return_value = payload
+    post = Mock(return_value=response)
+    monkeypatch.setattr("competition.swarm_eval_client.requests.post", post)
+    generator = VllmGenerator("http://localhost:8000/v1", "checkpoint")
+    turn = generator([{"role": "user", "content": "test"}], 3, 42)
+    assert turn.text == "answer"
+    assert turn.sampled_token_ids == (7,)
+    assert turn.logprobs == (-1.0,)
+    assert post.call_args.kwargs["json"]["seed"] == 42
+    payload["usage"]["completion_tokens"] = 2
+    with pytest.raises(ValueError, match="incomplete"):
+        generator([], 3, 42)
+    payload["model"] = "different"
+    with pytest.raises(ValueError, match="different checkpoint"):
+        generator([], 3, 42)
