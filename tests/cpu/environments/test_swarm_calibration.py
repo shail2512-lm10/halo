@@ -99,3 +99,7 @@ def test_frozen_policy_dispositions_require_review_and_survive_reloading(tmp_pat
     path.write_text(json.dumps({**frozen, "veto_policies": ["b"]}))
     with pytest.raises(ValueError, match="disagree"):
         require_frozen_calibration(path)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

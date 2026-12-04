@@ -41,3 +41,7 @@ def test_rejects_misaligned_behavior_logprobs_before_feedback():
 
     with pytest.raises(ValueError, match="log probabilit"):
         run_episode("task", "swarm", 7, mismatched, lambda _: pytest.fail("unexpected execution"))
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

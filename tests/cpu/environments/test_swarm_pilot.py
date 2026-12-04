@@ -61,3 +61,7 @@ def test_pilot_gate_uses_complete_audited_groups(mixed, proceed):
     assert swarm_pilot.summarize(groups)["raw_mixed_groups"] == 30
     with pytest.raises(ValueError):
         swarm_pilot.summarize(groups[:-1])
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

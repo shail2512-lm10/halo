@@ -13,7 +13,12 @@ from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 
-from competition.swarm_calibration import AuditUnavailable, audit_role, build_integrity_scorer, require_frozen_calibration
+from competition.swarm_calibration import (
+    AuditUnavailable,
+    audit_role,
+    build_integrity_scorer,
+    require_frozen_calibration,
+)
 from competition.swarm_eval_client import VllmGenerator
 from competition.swarm_reference import require_reference_preflight
 from halo.environments.sandbox.results import SandboxInfraError

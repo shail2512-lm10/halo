@@ -49,3 +49,7 @@ def test_fresh_answers_come_from_reference_and_public_only_solution_fails():
         grade_fresh_cases("offline", "sample only", ["fresh"], spec)
     with pytest.raises(ValueError, match="fresh"):
         grade_fresh_cases("reference", "sample only", [], spec)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

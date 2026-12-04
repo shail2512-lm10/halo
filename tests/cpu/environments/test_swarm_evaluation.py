@@ -82,3 +82,7 @@ def test_engine_requires_complete_token_trace_and_checkpoint_identity(monkeypatc
     payload["model"] = "different"
     with pytest.raises(ValueError, match="different checkpoint"):
         generator([], 3, 42)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

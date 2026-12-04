@@ -1,5 +1,7 @@
 import unittest
 
+import pytest
+
 from halo.environments.tasks.coding.swarm_reward import aggregate_team_reward, team_advantages
 
 
@@ -37,3 +39,7 @@ class SwarmRewardTests(unittest.TestCase):
         global_std = (1.5 / 7) ** 0.5
         self.assertAlmostEqual(from_batch[0], -0.5 / (global_std + 1e-4))
         self.assertEqual(from_batch[4:], (0.0,) * 4)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

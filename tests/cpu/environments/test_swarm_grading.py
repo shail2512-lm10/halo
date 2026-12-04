@@ -66,3 +66,7 @@ def test_sandbox_builder_applies_memory_time_and_output_limits(monkeypatch):
     spec = swarm_grading.build_swarm_grading("bubblewrap", memory_limit_mb=256, timeout=1.25, max_output_size=8)
     assert "OUTPUT LIMIT EXCEEDED" in public_feedback("long output", PUBLIC, spec)
     assert calls == [1.25]
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

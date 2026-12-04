@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from competition.swarm_data_selection import freeze_evaluation, prepare_splits
 
 
@@ -54,3 +56,7 @@ def test_exclusions_and_private_records(tmp_path):
     assert private[0]["reference"] == "reference"
     assert private[0]["fresh_inputs"] == ["fresh"]
     assert {r["reason"] for r in audit["exclusions"]} == {"near_statement", "statement", "problem_id", "file_io"}
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
