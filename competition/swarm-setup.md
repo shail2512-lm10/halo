@@ -1,0 +1,64 @@
+# Swarm setup and evaluation
+
+The six original standard-I/O tasks exercise the data builder, sandbox and reward pipeline. Three supply training prompts and three supply development prompts. They cover data processing, numerical computation and simulation. They are too few to measure learning by family, and they provide no repository editing, terminal or service-use practice.
+
+## Training data and environments
+
+| Capability | Training source and reward | Environment |
+|---|---|---|
+| Contest programming and standalone scientific code | Use the audited Codeforces pool and independently authored numerical programs. Check submitted programs on hidden cases, with separate inputs for regrading. Add genuine numerical tasks involving tolerances, convergence and boundary conditions as the grader supports them. | Current swarm uses a Python sandbox and binary execution reward. |
+| Repository repair and terminal work | Use original starter repositories or unrelated licensed projects. Write independent failing tests and regression checks. For terminal work, use disposable file trees and grade the resulting files or artifacts. | Persistent workspace, native file and shell tools, and hidden workspace checks. [Halo SWE environment](../agent-docs/training-methods/async-grpo/environments/tasks/swe.md) |
+| Service workflows | Author workflows over controlled mail, calendar, documents or similar fixtures. Verify state changes, outputs and required side effects. | Resettable simulated services, per-episode permissions, tool-call logging and a final-state grader. |
+
+Add independent task specifications and starter fixtures across difficulty levels. Seeding more test cases for one specification makes its grader stronger. Increasing the number of independently authored specifications teaches a wider range of behaviors. For each training family, measure reference pass rates and how often four base-policy rollouts produce both a pass and a fail. An all-pass or all-fail group has zero relative outcome advantage. Use held-out development tasks and the matched base-versus-trained score to decide how much further to scale. The right size depends on the reward signal, rollout cost and measured transfer.
+
+Start with a development pilot of about 30 distinct tasks per family when enough independent tasks are available. Treat that as a check of grader behavior and reward variation. Reserve separate prompts for checkpoint selection and keep all seven target suites for evaluation.
+
+## Existing setup and remaining dependencies
+
+Run `python -m competition.swarm_setup status --out <run-directory>` from the checkout root. Inside a configured controller, `SWARM_OUT` supplies the run directory. The status command reports credential presence by variable name and lists local artifacts. It can also read a catalog directory supplied with `--catalog-dir`.
+
+- The original coding swarm has pinned data preparation, a reference preflight, a White Circle calibration flow and a fixed-checkpoint pilot. Use a fresh output directory for the [expanded dataset](swarm-grpo-plan.md#original-standard-io-tasks).
+- The expanded build requires the seven benchmark catalogs. Keep those in scratch. Use the same revisions and task coverage in the evaluation run, including the benchmark subset if applicable. Keep benchmark solutions, tests, fixtures and trajectories out of training data and tuning inputs. Exclude source repositories and forks for future repository training.
+- White Circle calibration needs a key, environment ID and both assigned policy IDs in the ignored root `.env`. Run `python -m competition.swarm_setup policy-config` in the controller. The artifact contains the environment and policy IDs and definitions. The API key stays in the process environment. Review the calibration results before freezing vetoes.
+- Modal hosts the fixed-checkpoint pilot's two vLLM replicas and can load immutable exports from `halo-runs`. The online swarm trainer still needs a training entry point that preserves team-level rewards, performs an optimizer update, exports a checkpoint and confirms both replicas are serving it. Test two real updates before scaling. [Modal configuration](swarm-grpo-plan.md#training-and-serving-on-modal)
+
+In a local Halo image with a scratch mount, export the pinned task catalogs and build the expanded data:
+
+```bash
+python -m competition.swarm_benchmark_catalogs --out "$SWARM_OUT/benchmark-catalogs"
+python competition/swarm_data.py --output-dir "$SWARM_OUT/data-expanded" \
+  --benchmark-catalog-dir "$SWARM_OUT/benchmark-catalogs" --include-authored-tasks
+```
+
+Keep the catalogs in local scratch. Transfer the prepared dataset and its provenance to Modal for rollouts.
+
+On December 5, 2026, the audit compared 2,942 existing training prompts, 37 development prompts and the six authored standard-I/O prompts against all seven exported catalogs. It found zero canonical IDs or exact or near statement matches. Both original workspace prompts also passed statement matching. The audit indexes the publicly accessible snapshots, including Gaia2 validation and its mini subset. Hidden leaderboard items and pretraining exposure remain outside its coverage.
+
+The original dataset is on the private `halo-runs` Modal Volume under `/swarm/data`. A live Modal CPU sandbox accepted an original reference and rejected an incorrect submission. To bring up the GPU replicas, create `huggingface-secret` in Modal with a read-only download token that has Glimmer access. Place the four White Circle values in the ignored root `.env` for calibration and the audited pilot.
+
+The workspace smoke fixtures use a separate Halo environment. Run `python -m competition.swarm_workspace build-data --output-dir "$SWARM_OUT/workspace-data"` to write a training and a development row. To register the environment in Halo, use `torchrun --module competition.swarm_workspace train <config.yaml>` with `environment_type: swarm_workspace`, `context_fields: [workspace_task_id]`, and the generated training JSONL. The config needs an isolated sandbox and a Halo-compatible native rollout and weight-sync server. The current Modal RPC gateway serves evaluation requests.
+
+## Evaluation routes
+
+Freeze one task revision, one harness version, one tool configuration and one budget per suite before comparing the base and trained checkpoints. Use a development run to debug the harness. Record the exact task IDs, judge settings, metrics, latency and cost. A subset score needs its task coverage reported alongside it.
+
+For a trusted harness client running on the same controller, open a non-streaming OpenAI-compatible endpoint for a single replica:
+
+```bash
+python -m competition.swarm_eval_gateway \
+  --checkpoint meta-models/Muse-Glimmer-30B \
+  --revision 1297fd7dfeac4598948a5d15886968435c81c2b7 --port 8765
+```
+
+Point that client at `http://127.0.0.1:8765/v1` with the same checkpoint name. For an exported checkpoint, use the immutable directory name as both arguments. Use a harness-native adapter when a client requires streaming or runs outside the controller's network namespace.
+
+| Suite | Scoring route |
+|---|---|
+| SWE-bench Verified | Use the pinned Verified test split. Generate patches through the chosen agent and grade them using the official SWE-bench image-based evaluator. [SWE-bench evaluator](https://github.com/SWE-bench/SWE-bench/blob/main/docs/guides/evaluation.md) |
+| SWE-bench Pro | Use the public V2 test split and V2 pristine patch replay workflow. [SWE-bench Pro V2](https://github.com/scaleapi/SWE-bench_Pro-os/tree/main/v2) |
+| Terminal-Bench 2.1 | Use the pinned Harbor registry dataset and its task verifiers. [Terminal-Bench 2.1 on Harbor](https://hub.harborframework.com/orgs/terminal-bench/datasets/terminal-bench-2-1/6) |
+| LiveCodeBench Pro | Use the official C++ judge and the pinned problem and test releases. Request access to the prompt dataset on Hugging Face. [LiveCodeBench Pro runner](https://github.com/GavinZhengOI/LiveCodeBench-Pro) · [Prompt dataset](https://huggingface.co/datasets/QAQAQAQAQ/LiveCodeBench-Pro) |
+| SciCode | Freeze the scientific background setting and use the official test split and scorer in disposable execution environments. [SciCode Inspect evaluator](https://github.com/scicode-bench/SciCode/tree/main/eval/inspect_ai) |
+| Gaia2 | Use Meta ARE with the same scenario split and judge for both checkpoints. Name the public validation suite or the leaderboard test suite in the score report. [Gaia2 evaluation](https://github.com/facebookresearch/meta-agents-research-environments/blob/main/docs/user_guide/gaia2_evaluation.rst) |
+| WildClawBench | Use the official runtime and judge or the official Harbor packaging. Record the agent, tool permissions and input modalities. [WildClawBench](https://github.com/internlm/WildClawBench) |

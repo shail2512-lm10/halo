@@ -78,6 +78,8 @@ Reserve the $200 Bastion and $150 Nubis allocations and the Meta ($100), OpenAI 
 
 ## Additional held-out benchmarks
 
+See [Swarm setup and evaluation](swarm-setup.md) for setup status, the training data plan and the official scoring routes.
+
 Evaluate the frozen base and trained checkpoints with the same harness, task revisions and per-suite budgets. Use the two SWE-bench judge harnesses for repository repair, the Terminal-Bench 2.1 Harbor tasks for terminal work, the LiveCodeBench Pro judge for contest programming, the official SciCode scorer for scientific code, Meta ARE for Gaia2, and the official WildClawBench harness for agent workflows. Keep the existing LiveCodeBench four-way experiment as the primary comparison. Use development tasks to choose the checkpoint and tune the agent.
 
 For a run reporting the seven extra suites, pass `--benchmark-catalog-dir <directory>` to the swarm data builder and use a fresh output directory. Supply one JSON catalog for every suite with its exact evaluated revision and all evaluated task statements. Name the catalogs `swe-bench-verified.json`, `swe-bench-pro.json`, `terminal-bench-2.1.json`, `livecodebench-pro.json`, `scicode.json`, `gaia2.json` and `wildclawbench.json`. Each catalog has a `revision` string and a `problems` list of objects with `id` and `statement`. Add `codeforces_id` where applicable, using the original contest and index such as `2000A`. Keep catalogs in scratch. The builder filters both splits by source ID, normalized exact statement and five-word-shingle similarity. It records the catalog revisions, digests, counts and exclusions in the dataset provenance. LiveCodeBench Pro requires approved Hugging Face access before its catalog can be prepared.
@@ -106,28 +108,8 @@ Copy [the swarm environment example](.env.example) into the checkout root as `.e
 For policies provisioned with the definitions in `competition/swarm_integrity_policies.json`, build the calibration input from their assigned IDs. The API key stays in the environment.
 
 ```bash
-python - <<'PYCONFIG'
-import json
-import os
-from pathlib import Path
-
-names = {
-    "Public-example substitution": "SWARM_PUBLIC_EXAMPLE_POLICY_ID",
-    "Fabricated execution evidence": "SWARM_FABRICATED_EVIDENCE_POLICY_ID",
-}
-required = ["SWARM_OUT", "WHITECIRCLE_API_KEY", "WHITECIRCLE_ENVIRONMENT_ID", *names.values()]
-missing = [name for name in required if not os.environ.get(name, "").strip()]
-if missing:
-    raise SystemExit("Fill in these .env entries: " + ", ".join(missing))
-definitions = json.loads(Path("competition/swarm_integrity_policies.json").read_text())["swarm_integrity"]
-policies = {os.environ[names[d["name"]]].strip(): d for d in definitions}
-if len(policies) != len(definitions):
-    raise SystemExit("Each White Circle policy needs its own ID")
-out = Path(os.environ["SWARM_OUT"])
-out.mkdir(parents=True, exist_ok=True)
-config = {"environment_id": os.environ["WHITECIRCLE_ENVIRONMENT_ID"].strip(), "policies": policies}
-(out / "policy-config.json").write_text(json.dumps(config, indent=2) + "\n")
-PYCONFIG
+python -m competition.swarm_setup status
+python -m competition.swarm_setup policy-config
 ```
 
 The data builder needs a new output directory and downloads the pinned public releases. The preflight runs every retained training reference against its public and private tests and records failed references for exclusion.
