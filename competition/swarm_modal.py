@@ -1,0 +1,95 @@
+"""Private Modal vLLM replicas for the coding swarm. Deploy from the checkout root."""
+
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import Request, urlopen
+
+import modal
+
+BASE = "meta-models/Muse-Glimmer-30B"
+REVISION = "1297fd7dfeac4598948a5d15886968435c81c2b7"
+TEMPLATE = "jinja-templates/muse-glimmer/muse-glimmer-reasoning-effort.jinja"
+ROOT = Path("/mnt/halo/swarm/checkpoints")
+app = modal.App("halo-swarm-vllm")
+volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
+image = (
+    modal.Image.from_registry("public.ecr.aws/whitecircle/halo:vllm-0.32.0")
+    .entrypoint([])
+    .run_commands("command -v python || ln -s /usr/bin/python3 /usr/local/bin/python")
+    .env({"HF_HOME": "/mnt/halo/hf", "VLLM_USE_V2_MODEL_RUNNER": "1"})
+    .add_local_file(Path(__file__).resolve().parents[1] / TEMPLATE, "/" + TEMPLATE)
+)
+
+
+@app.cls(
+    image=image,
+    gpu="B200:2",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    max_containers=1,
+    scaledown_window=120,
+    startup_timeout=1800,
+    timeout=900,
+)
+class SwarmEngine:
+    checkpoint: str = modal.parameter()
+    replica: int = modal.parameter()
+
+    @modal.enter()
+    def start(self):
+        if self.replica not in (0, 1):
+            raise ValueError("Expected replica 0 or 1")
+        model = self.checkpoint
+        revision_args = []
+        if model == BASE:
+            revision_args = ["--revision", REVISION]
+        elif re.fullmatch(r"swarm-[A-Za-z0-9_-]+", model):
+            model = str(ROOT / model)
+            if not Path(model, "config.json").is_file():
+                raise ValueError(f"Missing exported model at {model}")
+        else:
+            raise ValueError(f"Unknown swarm checkpoint {model!r}")
+        self.process = subprocess.Popen([
+            "vllm", "serve", model, *revision_args, "--served-model-name", self.checkpoint,
+            "--host", "127.0.0.1", "--port", "8000", "--tensor-parallel-size", "2",
+            "--return-tokens-as-token-ids", "--logprobs-mode", "processed_logprobs",
+            "--moe-backend", "triton", "--enable-auto-tool-choice", "--tool-call-parser", "muse_glimmer",
+            "--reasoning-parser", "muse_glimmer", "--chat-template", "/" + TEMPLATE,
+        ])
+        while self.process.poll() is None:
+            try:
+                with urlopen("http://127.0.0.1:8000/health", timeout=5):
+                    return
+            except (URLError, TimeoutError):
+                time.sleep(2)
+        raise RuntimeError(f"vLLM exited during startup with status {self.process.returncode}")
+
+    @modal.method()
+    def revision(self):
+        with urlopen("http://127.0.0.1:8000/server_info?config_format=json", timeout=15) as response:
+            config = json.load(response)["vllm_config"]["model_config"]
+        if self.checkpoint == BASE and config["model"] == BASE:
+            return config["revision"]
+        if self.checkpoint != BASE and config["model"] == str(ROOT / self.checkpoint):
+            return self.checkpoint
+        raise RuntimeError(f"Replica loaded an unexpected model: {config['model']}")
+
+    @modal.method()
+    def generate(self, payload: dict):
+        if payload["model"] != self.checkpoint:
+            raise ValueError("Request names a different checkpoint than this replica")
+        request = Request(
+            "http://127.0.0.1:8000/v1/chat/completions",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urlopen(request, timeout=850) as response:
+            return json.load(response)
+
+    @modal.exit()
+    def stop(self):
+        self.process.terminate()

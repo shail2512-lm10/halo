@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -82,6 +82,22 @@ def test_engine_requires_complete_token_trace_and_checkpoint_identity(monkeypatc
     payload["model"] = "different"
     with pytest.raises(ValueError, match="different checkpoint"):
         generator([], 3, 42)
+
+
+def test_modal_replica_pins_checkpoint_and_checks_returned_trace():
+    engine = Mock()
+    with patch("modal.Cls.from_name", return_value=engine) as lookup:
+        generator = VllmGenerator("modal://1", "swarm-step-2")
+    lookup.assert_called_once_with("halo-swarm-vllm", "SwarmEngine")
+    engine.assert_called_once_with(checkpoint="swarm-step-2", replica=1)
+    worker = engine.return_value
+    worker.revision.remote.return_value = "swarm-step-1"
+    with pytest.raises(ValueError, match="expected swarm-step-2"):
+        generator.verify_revision("swarm-step-2")
+    worker.generate.remote.return_value = {"model": "swarm-step-1", "choices": []}
+    with pytest.raises(ValueError, match="different checkpoint"):
+        generator([], 3, 42)
+    assert worker.generate.remote.call_args.args[0]["model"] == "swarm-step-2"
 
 
 if __name__ == "__main__":

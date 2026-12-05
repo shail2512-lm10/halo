@@ -42,7 +42,7 @@ The workflow draws on [training swarms](https://huggingface.co/blog/training-swa
 ## 4. Connect the swarm to Halo online GRPO
 
 - [ ] Start from the [Glimmer vLLM recipe](../examples/grpo/environmental/muse_glimmer/vllm/muse-glimmer-30b-exam-qa-full.yaml) at model revision `1297fd7dfeac4598948a5d15886968435c81c2b7`. Replace exam QA with the swarm environment. Keep its chat template, parsers, sampled-token-ID settings and initial optimizer settings. Verify the longest reviewer prompt and completion fit the context window and GPU memory.
-- [ ] Use four FSDP2 trainer GPUs on Modal and two individually addressable vLLM engines on a separate provider. Collect four independent teams per problem from the current policy with prefetch off. Save each role's actual prompt, sampled token IDs and behavior log probabilities, together with problem, team, role, seed, policy version, reward and termination status.
+- [ ] Use four FSDP2 trainer GPUs on Modal and two individually addressable vLLM engines on Modal. Collect four independent teams per problem from the current policy with prefetch off. Save each role's actual prompt, sampled token IDs and behavior log probabilities, together with problem, team, role, seed, policy version, reward and termination status.
 - [ ] Center rewards across the four teams for each problem and retain the recipe's batch reward scaling. Assign each role its team's advantage. Mask prompts, copied drafts and execution output from the loss. Average over the team's own sampled tokens, then weight each team equally.
 - [ ] Compare the distributed reduction against a hand calculation with unequal team lengths. Rewards `[0, 0, 1, 1]` must give both signs of advantage. Equal rewards must give zero relative signal. Run Ruff, CPU conventions, affected CPU tests and the GPU tests covering the distributed change in the Halo image.
 
@@ -118,7 +118,7 @@ python -m competition.swarm_calibration --freeze "$SWARM_OUT/calibration/calibra
 
 The calibration configuration contains the White Circle environment ID and the provisioned policy IDs mapped to their definitions. The proposed definitions are in `competition/swarm_integrity_policies.json`. The review records the inspection of the flagged and sampled clear trajectories and which policies may veto a team. Set the API key in the environment.
 
-The Modal controller sends rollout requests to two external servers running the pinned Glimmer checkpoint and the recipe's chat template with token IDs enabled. The GPU count below covers the four serving GPUs. The pilot preserves completed episodes, private grades and policy verdicts in its output directory. Run the same command to resume after a grader or audit outage.
+The Modal controller sends rollout requests to two private Modal replicas running the pinned Glimmer checkpoint and the recipe's chat template with token IDs enabled. The GPU count below covers the four serving GPUs. The pilot preserves completed episodes, private grades and policy verdicts in its output directory. Run the same command to resume after a grader or audit outage.
 
 ```bash
 python -m competition.swarm_pilot --data "$SWARM_OUT/data" --output "$SWARM_OUT/pilot" \
@@ -139,19 +139,18 @@ python -m competition.swarm_eval --manifest competition/swarm_data_evaluation.js
   --endpoint "$SWARM_ENDPOINT_A" --backend "$SWARM_SANDBOX_BACKEND" --public-output-chars 65536 --output-dir "$SWARM_OUT/eval/base-swarm-42"
 ```
 
-### Modal training with external vLLM
+### Training and serving on Modal
 
-Mount a persistent Modal Volume at `/mnt/halo` and set `SWARM_OUT=/mnt/halo/swarm`. The commands above write the prepared data, grading records, audits and evaluation outputs under that directory. Configure the trainer's checkpoint output separately on the same volume. The Modal job must load the competition checkout. [Modal training guide](../human-docs/modal.md)
-
-Create both integrity policies in the White Circle environment using the names, flagged content and allowed content in [the policy definitions](swarm_integrity_policies.json). Attach both to the condition scoring authored assistant events in that environment. Copy each generated policy ID into the corresponding entry in [the environment example](.env.example). Calibration checks whether the configured policies return verdicts before the pilot.
-
-The trainer owns the optimizer and updated weights. Each rollout engine needs the same policy version before it serves the next training round. The pilot only samples a fixed checkpoint. For native online updates, use the Halo vLLM image and configure the external engine URLs as trainer `rollout_server_configs`. Each engine must expose the generation and weight-transfer APIs to trusted clients and reach the Modal trainer over a private IPv4 network that supports NCCL peer connections. Ordinary Modal Functions and a public HTTPS inference endpoint alone do not provide this network. Keep rendezvous and weight-transfer access private. [Halo transport requirements](../agent-docs/infrastructure/rollout-servers.md) · [Modal cluster networking](https://modal.com/docs/guide/private-networking)
-
-On a deployment with this connectivity, run Halo's transport preflight from a trainer GPU against each engine. Set `VLLM_GROUP_HOST` to the trainer's privately routable IPv4 address. Use separate trainer ports with the per-server topology.
+From the checkout root, authenticate the Modal CLI in the workspace used by the trainer. Create the Modal secret `huggingface-secret` with an `HF_TOKEN` that can download Glimmer. Deploy the private serving app once before the pilot.
 
 ```bash
-python scripts/profiling/weight_sync_transport.py --backend vllm --server_url "$SWARM_ENDPOINT_A" --group_host "$VLLM_GROUP_HOST" --group_port 51216 --revision 1297fd7dfeac4598948a5d15886968435c81c2b7 --json
-python scripts/profiling/weight_sync_transport.py --backend vllm --server_url "$SWARM_ENDPOINT_B" --group_host "$VLLM_GROUP_HOST" --group_port 51217 --revision 1297fd7dfeac4598948a5d15886968435c81c2b7 --json
+modal deploy competition/swarm_modal.py
 ```
 
-The probe sends an unchanged parameter. The two-update smoke test still needs to demonstrate a changed policy on both engines. On a managed service offering only HTTPS, the alternative design is to export a versioned checkpoint after each update, stage it privately for the provider, reload every replica and wait for confirmation of the exact version before collecting new samples. That handoff requires provider-specific implementation and testing.
+The pilot and evaluator use the Modal SDK in the controller and the two replica addresses from the environment example. Each replica starts on demand with two B200s and the pinned Halo vLLM image. Both scale to zero after inactivity. The four trainer GPUs are needed only for optimizer steps. Pilot rollouts and grading still incur Modal charges.
+
+Mount the Modal Volume `halo-runs` at `/mnt/halo` in the trainer. `SWARM_OUT=/mnt/halo/swarm` holds pilot inputs, audits and outputs. The rollout workers read trained models from `/mnt/halo/swarm/checkpoints/`. To serve a trained snapshot, finish exporting its full Hugging Face weights, config and tokenizer in a staging directory, rename the directory to a fresh name such as `swarm-step-0002`, then commit the Volume before requesting that name. Keep published directories immutable. Pass the directory name as the served checkpoint and policy revision. Each replica loads that exact directory on startup. For the base model, use the Hub ID and commit in the pilot command.
+
+The swarm trainer still needs to export after each update and wait for both replicas to acknowledge the new checkpoint before sampling. The two-update smoke test in section 6 checks this handoff. The pilot and evaluation clients already support these private replicas. [Modal training guide](../human-docs/modal.md)
+
+Create both integrity policies in White Circle using [the policy definitions](swarm_integrity_policies.json). Attach both to the condition scoring authored assistant events and copy their IDs into [the environment example](.env.example).

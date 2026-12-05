@@ -3,6 +3,7 @@
 import math
 from pathlib import PurePosixPath
 
+import modal
 import requests
 
 from halo.environments.rollout_config import RolloutConfig
@@ -13,11 +14,22 @@ from halo.weight_sync.clients.vllm import VLLMWeightSyncClient
 
 class VllmGenerator:
     def __init__(self, endpoint: str, checkpoint: str, *, temperature: float = 1.0):
+        self.modal_engine = None
+        if endpoint.startswith("modal://"):
+            if endpoint not in {"modal://0", "modal://1"}:
+                raise ValueError("Expected modal://0 or modal://1")
+            engine = modal.Cls.from_name("halo-swarm-vllm", "SwarmEngine")
+            self.modal_engine = engine(checkpoint=checkpoint, replica=int(endpoint[-1]))
         self.endpoint = endpoint.rstrip("/").removesuffix("/v1") + "/v1/chat/completions"
         self.checkpoint = checkpoint
         self.temperature = temperature
 
     def verify_revision(self, revision: str) -> None:
+        if self.modal_engine is not None:
+            actual = self.modal_engine.revision.remote()
+            if actual != revision:
+                raise ValueError(f"Modal engine reports {actual}, expected {revision}")
+            return
         client = VLLMWeightSyncClient(self.endpoint.removesuffix("/v1/chat/completions"))
         try:
             base = client.served_base()
@@ -38,9 +50,12 @@ class VllmGenerator:
         )
         payload = build_payload(messages, config)
         payload["seed"] = seed
-        response = requests.post(self.endpoint, json=payload, timeout=config.request_timeout)
-        response.raise_for_status()
-        data = response.json()
+        if self.modal_engine is None:
+            response = requests.post(self.endpoint, json=payload, timeout=config.request_timeout)
+            response.raise_for_status()
+            data = response.json()
+        else:
+            data = self.modal_engine.generate.remote(payload)
         if data.get("model") != self.checkpoint or len(data["choices"]) != 1:
             raise ValueError("vLLM responded for a different checkpoint or with multiple choices")
         choice = data["choices"][0]
