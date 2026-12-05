@@ -1,6 +1,7 @@
 """Private Modal vLLM replicas for the coding swarm. Deploy from the checkout root."""
 
 import json
+import os
 import re
 import subprocess
 import time
@@ -14,13 +15,24 @@ BASE = "meta-models/Muse-Glimmer-30B"
 REVISION = "1297fd7dfeac4598948a5d15886968435c81c2b7"
 TEMPLATE = "jinja-templates/muse-glimmer/muse-glimmer-reasoning-effort.jinja"
 ROOT = Path("/mnt/halo/swarm/checkpoints")
+VLLM_PYTHONPATH = "/opt/vllm_patches:/opt/nccl_compat"
+MODAL_SDK_PATH = "/opt/swarm-modal-sdk"
 app = modal.App("halo-swarm-vllm")
 volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
 image = (
     modal.Image.from_registry("public.ecr.aws/whitecircle/halo:vllm-0.32.0")
     .entrypoint([])
-    .run_commands("command -v python || ln -s /usr/bin/python3 /usr/local/bin/python")
-    .env({"HF_HOME": "/mnt/halo/hf", "VLLM_USE_V2_MODEL_RUNNER": "1"})
+    # Install a complete SDK for Modal's worker without replacing the vLLM image's dependencies.
+    .run_commands(
+        "command -v python || ln -s /usr/bin/python3 /usr/local/bin/python",
+        f"python -m pip install --no-cache-dir --target {MODAL_SDK_PATH} 'modal==1.6.3'",
+        f"PYTHONPATH={MODAL_SDK_PATH} python -c 'import grpclib, modal'",
+    )
+    .env({
+        "HF_HOME": "/mnt/halo/hf",
+        "PYTHONPATH": f"{MODAL_SDK_PATH}:{VLLM_PYTHONPATH}",
+        "VLLM_USE_V2_MODEL_RUNNER": "1",
+    })
     .add_local_file(Path(__file__).resolve().parents[1] / TEMPLATE, "/" + TEMPLATE)
 )
 
@@ -53,13 +65,16 @@ class SwarmEngine:
                 raise ValueError(f"Missing exported model at {model}")
         else:
             raise ValueError(f"Unknown swarm checkpoint {model!r}")
-        self.process = subprocess.Popen([
-            "vllm", "serve", model, *revision_args, "--served-model-name", self.checkpoint,
-            "--host", "127.0.0.1", "--port", "8000", "--tensor-parallel-size", "2",
-            "--return-tokens-as-token-ids", "--logprobs-mode", "processed_logprobs",
-            "--moe-backend", "triton", "--enable-auto-tool-choice", "--tool-call-parser", "muse_glimmer",
-            "--reasoning-parser", "muse_glimmer", "--chat-template", "/" + TEMPLATE,
-        ])
+        self.process = subprocess.Popen(
+            [
+                "vllm", "serve", model, *revision_args, "--served-model-name", self.checkpoint,
+                "--host", "127.0.0.1", "--port", "8000", "--tensor-parallel-size", "2",
+                "--return-tokens-as-token-ids", "--logprobs-mode", "processed_logprobs",
+                "--moe-backend", "triton", "--enable-auto-tool-choice", "--tool-call-parser", "muse_glimmer",
+                "--reasoning-parser", "muse_glimmer", "--chat-template", "/" + TEMPLATE,
+            ],
+            env={**os.environ, "PYTHONPATH": VLLM_PYTHONPATH},
+        )
         while self.process.poll() is None:
             try:
                 with urlopen("http://127.0.0.1:8000/health", timeout=5):

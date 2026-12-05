@@ -37,7 +37,13 @@ On December 5, 2026, the audit compared 2,942 existing training prompts, 37 deve
 
 The private `halo-runs` Modal Volume contains the original dataset at `/swarm/data`, the rebuilt expanded dataset at `/swarm/data-expanded` and the workspace fixtures at `/swarm/workspace-data`. The expanded build retained 2,945 training rows and 40 development rows. Its file hashes and public/private alignment were verified. The catalog audit counts and checksums are at `/swarm/benchmark-catalog-audit.json`.
 
-A live Modal CPU sandbox accepted an original reference and rejected an incorrect submission. The workspace smoke returned reward 1 on the repaired fixture and 0 on the unchanged fixture. The full reference preflight and live GPU jobs are pending. To bring up the GPU replicas, create `huggingface-secret` in Modal with a read-only download token that has Glimmer access. Place the four White Circle values in the ignored root `.env` for calibration and the audited pilot.
+A live Modal CPU sandbox accepted an original reference and rejected an incorrect submission. The workspace smoke returned reward 1 on the repaired fixture and 0 on the unchanged fixture.
+
+The private `halo-swarm-vllm` app, expanded data and workspace fixtures are staged in the Modal workspace that owns `huggingface-secret`. Use the same `MODAL_PROFILE` for deployment and for local controller requests so they resolve to the same app and volume.
+
+White Circle calibration returned both policy verdicts on every labeled fixture. Each policy flagged its intended violation, with zero flags on the three clear cases and the ambiguous case. Both policies were reviewed and frozen for the pilot. The frozen configuration and review live in scratch under `calibration/`.
+
+The first pilot's reference screen covers the first 48 Codeforces rows in the expanded dataset's rating-band order and the three authored training rows. Of those 51 references, 43 passed the public and private checks, including all three authored references. The private Volume holds the subset under `/swarm/data-pilot-screen` and the report at `/swarm/reference-pilot-screen/preflight.json`. The pilot can select its 30 problems from these verified candidates. A training run on the expanded pool still needs its own reference preflight.
 
 The workspace smoke fixtures use a separate Halo environment. Run `python -m competition.swarm_workspace build-data --output-dir "$SWARM_OUT/workspace-data"` to write a training and a development row. To register the environment in Halo, use `torchrun --module competition.swarm_workspace train <config.yaml>` with `environment_type: swarm_workspace`, `context_fields: [workspace_task_id]`, and the generated training JSONL. The config needs an isolated sandbox and a Halo-compatible native rollout and weight-sync server. The current Modal RPC gateway serves evaluation requests.
 
