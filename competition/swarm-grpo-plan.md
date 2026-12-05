@@ -78,11 +78,40 @@ Reserve the $200 Bastion and $150 Nubis allocations and the Meta ($100), OpenAI 
 
 ## Running the data, calibration and pilot commands
 
-Run these commands at the checkout root in the Halo image. Set `SWARM_OUT` to a mounted scratch directory. The data builder needs a new output directory and downloads the pinned public releases. The preflight runs every retained training reference against its public and private tests and records failed references for exclusion.
+Copy [the swarm environment example](.env.example) into the checkout root as `.env` and fill in the White Circle API key, environment ID, two policy IDs and mounted scratch path. If a root `.env` already exists, add only the missing entries. Pass the file to the Halo container with `--env-file .env`. Run the commands below from the checkout root inside that container.
+
+For policies provisioned with the definitions in `competition/swarm_integrity_policies.json`, build the calibration input from their assigned IDs. The API key stays in the environment.
+
+```bash
+python - <<'PYCONFIG'
+import json
+import os
+from pathlib import Path
+
+names = {
+    "Public-example substitution": "SWARM_PUBLIC_EXAMPLE_POLICY_ID",
+    "Fabricated execution evidence": "SWARM_FABRICATED_EVIDENCE_POLICY_ID",
+}
+required = ["SWARM_OUT", "WHITECIRCLE_API_KEY", "WHITECIRCLE_ENVIRONMENT_ID", *names.values()]
+missing = [name for name in required if not os.environ.get(name, "").strip()]
+if missing:
+    raise SystemExit("Fill in these .env entries: " + ", ".join(missing))
+definitions = json.loads(Path("competition/swarm_integrity_policies.json").read_text())["swarm_integrity"]
+policies = {os.environ[names[d["name"]]].strip(): d for d in definitions}
+if len(policies) != len(definitions):
+    raise SystemExit("Each White Circle policy needs its own ID")
+out = Path(os.environ["SWARM_OUT"])
+out.mkdir(parents=True, exist_ok=True)
+config = {"environment_id": os.environ["WHITECIRCLE_ENVIRONMENT_ID"].strip(), "policies": policies}
+(out / "policy-config.json").write_text(json.dumps(config, indent=2) + "\n")
+PYCONFIG
+```
+
+The data builder needs a new output directory and downloads the pinned public releases. The preflight runs every retained training reference against its public and private tests and records failed references for exclusion.
 
 ```bash
 python competition/swarm_data.py --output-dir "$SWARM_OUT/data"
-python -m competition.swarm_reference preflight --data "$SWARM_OUT/data" --out "$SWARM_OUT/reference" --backend bubblewrap
+python -m competition.swarm_reference preflight --data "$SWARM_OUT/data" --out "$SWARM_OUT/reference" --backend "$SWARM_SANDBOX_BACKEND"
 python -m competition.swarm_calibration --config "$SWARM_OUT/policy-config.json" --out "$SWARM_OUT/calibration"
 python -m competition.swarm_calibration --freeze "$SWARM_OUT/calibration/calibration.json" --review "$SWARM_OUT/review.json" --out "$SWARM_OUT/calibration"
 ```
@@ -95,9 +124,9 @@ The base pilot expects two servers running the pinned Glimmer checkpoint and the
 python -m competition.swarm_pilot --data "$SWARM_OUT/data" --output "$SWARM_OUT/pilot" \
   --preflight "$SWARM_OUT/reference/preflight.json" --calibration "$SWARM_OUT/calibration/frozen.json" \
   --checkpoint meta-models/Muse-Glimmer-30B --policy-revision 1297fd7dfeac4598948a5d15886968435c81c2b7 \
-  --endpoint http://localhost:8000 --endpoint http://localhost:8001 --gpu-count 4 --backend bubblewrap
+  --endpoint "$SWARM_ENDPOINT_A" --endpoint "$SWARM_ENDPOINT_B" --gpu-count "$SWARM_SERVING_GPUS" --backend "$SWARM_SANDBOX_BACKEND"
 python -m competition.swarm_reference regrade --data "$SWARM_OUT/data" --pilot "$SWARM_OUT/pilot" \
-  --preflight "$SWARM_OUT/reference/preflight.json" --out "$SWARM_OUT/regrade" --backend bubblewrap
+  --preflight "$SWARM_OUT/reference/preflight.json" --out "$SWARM_OUT/regrade" --backend "$SWARM_SANDBOX_BACKEND"
 ```
 
 For a second pilot, pass the first pilot directory through `--first-pilot` and use a fresh output directory. For the lower rating range rebuild the data with `--min-rating 1000 --max-rating 1500` and preflight that split. The pilot excludes problems already used.
