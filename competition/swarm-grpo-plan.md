@@ -82,7 +82,22 @@ Evaluate the frozen base and trained checkpoints with the same harness, task rev
 
 For a run reporting the seven extra suites, pass `--benchmark-catalog-dir <directory>` to the swarm data builder and use a fresh output directory. Supply one JSON catalog for every suite with its exact evaluated revision and all evaluated task statements. Name the catalogs `swe-bench-verified.json`, `swe-bench-pro.json`, `terminal-bench-2.1.json`, `livecodebench-pro.json`, `scicode.json`, `gaia2.json` and `wildclawbench.json`. Each catalog has a `revision` string and a `problems` list of objects with `id` and `statement`. Add `codeforces_id` where applicable, using the original contest and index such as `2000A`. Keep catalogs in scratch. The builder filters both splits by source ID, normalized exact statement and five-word-shingle similarity. It records the catalog revisions, digests, counts and exclusions in the dataset provenance. LiveCodeBench Pro requires approved Hugging Face access before its catalog can be prepared.
 
-If adding repository training tasks, exclude entire repositories and forks from both SWE-bench releases before obtaining issue text, patches or traces. Author new terminal, scientific and tool-use tasks from independent sources and keep their fixtures and graders separate from the evaluation environments. Only the Codeforces splits use the filter above. New data sources need their own audit of provenance, near duplicates and copied artifacts.
+If adding repository training tasks, exclude entire repositories and forks from both SWE-bench releases before obtaining issue text, patches or traces. Author new terminal, scientific and tool-use tasks from independent sources and keep their fixtures and graders separate from the evaluation environments. New data sources need their own audit of provenance, near duplicates and copied artifacts.
+
+### Original standard-I/O tasks
+
+Add warehouse record processing, numerical computation and event simulation with the dataset builder. The six authored tasks use distinct specifications across training and development. Every task has a public example, hidden checks, a reference program and withheld inputs for independent regrading. The builder applies its benchmark catalog filter to both the contest and authored rows.
+
+```bash
+python competition/swarm_data.py --output-dir "$SWARM_OUT/data-expanded" \
+  --benchmark-catalog-dir "$SWARM_OUT/benchmark-catalogs" --include-authored-tasks
+python -m competition.swarm_reference preflight --data "$SWARM_OUT/data-expanded" \
+  --out "$SWARM_OUT/reference-expanded" --backend "$SWARM_SANDBOX_BACKEND"
+```
+
+For the expanded pilot, pass those data and preflight paths and a fresh output directory. The pilot includes reference-verified authored training tasks before filling the remaining slots from Codeforces. Inspect reward variation by task family before increasing their share.
+
+The existing rollout and grading code already handles tasks where the model submits a Python program with testable standard output. Repository repair and terminal tasks need persistent files, tool calls and a grader that checks the resulting files or workspace. Halo's [SWE environment](../agent-docs/training-methods/async-grpo/environments/tasks/swe.md) supplies the workspace and tools, and repository tasks need their own starter fixtures and hidden tests. Service workflows need controlled service state, the actions the agent can take and a check of the final state.
 
 ## Running the data, calibration and pilot commands
 

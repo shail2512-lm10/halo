@@ -229,7 +229,24 @@ def _write_split(directory, split, rows, index, ids, audit, low, high):
         audit["retained"][split] = retained
 
 
-def prepare_splits(directory, evaluation_rows, valid, train, low=1200, high=2200, *, benchmark_rows=()):
+def _append_authored(directory, split, rows, index, ids, audit):
+    with (directory / f"{split}.jsonl").open("a") as prompts, (directory / f"{split}.private.jsonl").open("a") as hidden:
+        for position, (public, private) in enumerate(rows):
+            problem_id = public["problem_id"]
+            if problem_id in ids:
+                raise ValueError(f"duplicate authored task ID {problem_id}")
+            words = _words(public["statement"])
+            if match := index.match(words):
+                audit["exclusions"].append({"split": split, "row": position, "problem_id": problem_id, **match})
+                continue
+            index.add(problem_id, words, compare_near=True)
+            ids.add(problem_id)
+            prompts.write(json.dumps(public, ensure_ascii=False) + "\n")
+            hidden.write(json.dumps(private, ensure_ascii=False) + "\n")
+            audit["retained"][split].append(problem_id)
+
+
+def prepare_splits(directory, evaluation_rows, valid, train, low=1200, high=2200, *, benchmark_rows=(), authored=None):
     if not 0 < low <= high:
         raise ValueError("rating bounds must be positive and ordered")
     index = StatementIndex()
@@ -258,4 +275,6 @@ def prepare_splits(directory, evaluation_rows, valid, train, low=1200, high=2200
     }
     for split, rows in (("valid", valid), ("train", train)):
         _write_split(directory, split, rows, index, ids, audit, low, high)
+        if authored is not None:
+            _append_authored(directory, split, authored[split], index, ids, audit)
     return audit

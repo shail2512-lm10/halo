@@ -162,10 +162,14 @@ async def _collect(args):
         "output_chars": args.output_chars,
     }
     eligible = require_reference_preflight(args.preflight, problem_ids=public, **settings)
-    # The builder interleaves seeded samples across 100-point rating bands.
-    ids = [k for k in public if k in eligible and k not in excluded and low <= public[k]["rating"] <= high][:30]
+    available = [key for key in public if key in eligible and key not in excluded]
+    authored = [key for key in available if public[key].get("source") == "authored"]
+    rated = [
+        key for key in available if public[key].get("source") != "authored" and low <= public[key]["rating"] <= high
+    ]
+    ids = (authored + rated)[:30]
     if len(ids) != 30:
-        raise ValueError(f"need 30 reference-verified problems in ratings {low}–{high} for this pilot")
+        raise ValueError(f"need 30 reference-verified authored or Codeforces problems in ratings {low}–{high}")
     private = _rows(private_path, set(ids))
     manifest = {
         "problem_ids": ids,

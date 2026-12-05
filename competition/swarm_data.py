@@ -8,6 +8,7 @@ from pathlib import Path
 
 from datasets import load_dataset
 from huggingface_hub import hf_hub_download
+from swarm_authored_tasks import authored_pairs
 from swarm_data_selection import (
     LCB_DATASET,
     LCB_REVISION,
@@ -54,9 +55,12 @@ def main():
     parser.add_argument("--min-rating", type=int, default=1200)
     parser.add_argument("--max-rating", type=int, default=2200)
     parser.add_argument("--benchmark-catalog-dir", type=Path, help="Check all seven additional benchmark catalogs.")
+    parser.add_argument("--include-authored-tasks", action="store_true", help="Add original standard-I/O tasks.")
     args = parser.parse_args()
     if args.output_dir.exists():
         parser.error("--output-dir must be a new directory")
+    if args.include_authored_tasks and args.benchmark_catalog_dir is None:
+        parser.error("--include-authored-tasks requires --benchmark-catalog-dir")
     benchmark_rows, benchmark_provenance = (
         load_benchmark_catalogs(args.benchmark_catalog_dir) if args.benchmark_catalog_dir else ([], {})
     )
@@ -82,6 +86,7 @@ def main():
             args.min_rating,
             args.max_rating,
             benchmark_rows=benchmark_rows,
+            authored=authored_pairs() if args.include_authored_tasks else None,
         )
         if benchmark_provenance:
             audit["benchmark_catalogs"] = benchmark_provenance
