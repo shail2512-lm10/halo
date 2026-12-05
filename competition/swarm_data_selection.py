@@ -1,5 +1,6 @@
 """Freeze evaluation IDs and build disjoint public prompts and private grading records."""
 
+import hashlib
 import json
 import random
 import re
@@ -15,6 +16,41 @@ TRAIN_DATASET = "deepmind/code_contests"
 TRAIN_REVISION = "802411c3010cb00d1b05bad57ca77365a3c699d6"
 SEED = 42
 NEAR_THRESHOLD = 0.8
+BENCHMARK_CATALOGS = (
+    "swe-bench-verified",
+    "swe-bench-pro",
+    "terminal-bench-2.1",
+    "livecodebench-pro",
+    "scicode",
+    "gaia2",
+    "wildclawbench",
+)
+
+
+def load_benchmark_catalogs(directory):
+    rows = []
+    provenance = {}
+    for name in BENCHMARK_CATALOGS:
+        path = directory / f"{name}.json"
+        raw = path.read_bytes()
+        catalog = json.loads(raw)
+        revision, problems = catalog["revision"], catalog["problems"]
+        if not isinstance(revision, str) or not revision.strip() or not isinstance(problems, list) or not problems:
+            raise ValueError(f"{path.name} needs a pinned revision and a nonempty problem list")
+        problem_ids = set()
+        for problem in problems:
+            problem_id, statement = problem["id"], problem["statement"]
+            if not isinstance(problem_id, str) or not problem_id.strip() or problem_id in problem_ids:
+                raise ValueError(f"{path.name} contains an empty or duplicate problem ID")
+            if not isinstance(statement, str) or not _words(statement):
+                raise ValueError(f"{path.name} contains an empty statement for {problem_id}")
+            source = problem.get("codeforces_id")
+            if source is not None and (not isinstance(source, str) or not re.fullmatch(r"[1-9]\d*[A-Za-z]\d*", source)):
+                raise ValueError(f"{path.name} contains an invalid Codeforces ID for {problem_id}")
+            problem_ids.add(problem_id)
+            rows.append((name, problem))
+        provenance[name] = {"revision": revision, "problems": len(problems), "sha256": hashlib.sha256(raw).hexdigest()}
+    return rows, provenance
 
 
 def evaluation_key(row):
@@ -193,7 +229,7 @@ def _write_split(directory, split, rows, index, ids, audit, low, high):
         audit["retained"][split] = retained
 
 
-def prepare_splits(directory, evaluation_rows, valid, train, low=1200, high=2200):
+def prepare_splits(directory, evaluation_rows, valid, train, low=1200, high=2200, *, benchmark_rows=()):
     if not 0 < low <= high:
         raise ValueError("rating bounds must be positive and ordered")
     index = StatementIndex()
@@ -205,6 +241,10 @@ def prepare_splits(directory, evaluation_rows, valid, train, low=1200, high=2200
             problem_id = "codeforces:" + re.sub(r"[^a-zA-Z0-9]", "", qid).upper()
         ids.add(problem_id)
         index.add(problem_id, _words(row["question_content"]), compare_near=True)
+    for benchmark, problem in benchmark_rows:
+        if source := problem.get("codeforces_id"):
+            ids.add(f"codeforces:{source.upper()}")
+        index.add(f"{benchmark}:{problem['id']}", _words(problem["statement"]), compare_near=True)
     audit = {
         "dataset": TRAIN_DATASET,
         "revision": TRAIN_REVISION,

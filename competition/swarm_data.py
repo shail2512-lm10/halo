@@ -15,6 +15,7 @@ from swarm_data_selection import (
     TRAIN_REVISION,
     evaluation_key,
     freeze_evaluation,
+    load_benchmark_catalogs,
     prepare_splits,
 )
 
@@ -52,28 +53,38 @@ def main():
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--min-rating", type=int, default=1200)
     parser.add_argument("--max-rating", type=int, default=2200)
+    parser.add_argument("--benchmark-catalog-dir", type=Path, help="Check all seven additional benchmark catalogs.")
     args = parser.parse_args()
     if args.output_dir.exists():
         parser.error("--output-dir must be a new directory")
+    benchmark_rows, benchmark_provenance = (
+        load_benchmark_catalogs(args.benchmark_catalog_dir) if args.benchmark_catalog_dir else ([], {})
+    )
     args.output_dir.parent.mkdir(parents=True, exist_ok=True)
-    previous = (row for part in range(1, 6) for row in release_rows(part))
+    previous = [row for part in range(1, 6) for row in release_rows(part)]
     additions = list(release_rows(6))
     # Release v6 contains v5 plus test6.jsonl. Only the added file can contribute an unseen ID.
     frozen = freeze_evaluation(previous, additions)
     if frozen != json.loads(FROZEN_EVALUATION.read_text()):
         raise ValueError("the downloaded LiveCodeBench release differs from the frozen evaluation IDs")
     reserved = {evaluation_key(row) for row in frozen["problems"]}
+    evaluation_rows = (
+        previous + additions if benchmark_provenance else [row for row in additions if evaluation_key(row) in reserved]
+    )
     with tempfile.TemporaryDirectory(dir=args.output_dir.parent) as tmp:
         staging = Path(tmp) / "dataset"
         staging.mkdir()
         audit = prepare_splits(
             staging,
-            (row for row in additions if evaluation_key(row) in reserved),
+            evaluation_rows,
             contest_rows("valid"),
             contest_rows("train"),
             args.min_rating,
             args.max_rating,
+            benchmark_rows=benchmark_rows,
         )
+        if benchmark_provenance:
+            audit["benchmark_catalogs"] = benchmark_provenance
         (staging / "evaluation.json").write_bytes(FROZEN_EVALUATION.read_bytes())
         audit["sha256"] = {}
         for path in sorted(staging.iterdir()):
