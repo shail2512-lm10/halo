@@ -123,15 +123,15 @@ python -m competition.swarm_calibration --freeze "$SWARM_OUT/calibration/calibra
 
 The calibration configuration contains the White Circle environment ID and the provisioned policy IDs mapped to their definitions. The proposed definitions are in `competition/swarm_integrity_policies.json`. The review records the inspection of the flagged and sampled clear trajectories and which policies may veto a team. Set the API key in the environment.
 
-The Modal controller sends rollout requests to two private Modal replicas running the pinned Glimmer checkpoint and the recipe's chat template with token IDs enabled. The GPU count below covers the four serving GPUs. The pilot preserves completed episodes, private grades and policy verdicts in its output directory. Run the same command to resume after a grader or audit outage.
+The Modal controller sends rollout requests to two private Modal replicas running the pinned Glimmer checkpoint and the recipe's chat template with token IDs enabled. The first pilot uses the screened data and reference report in the [setup notes](swarm-setup.md#existing-setup-and-remaining-dependencies). The GPU count below covers the four serving GPUs. The pilot preserves completed episodes, private grades and policy verdicts in its output directory. Run the same command to resume after a grader or audit outage.
 
 ```bash
-python -m competition.swarm_pilot --data "$SWARM_OUT/data" --output "$SWARM_OUT/pilot" \
-  --preflight "$SWARM_OUT/reference/preflight.json" --calibration "$SWARM_OUT/calibration/frozen.json" \
+python -m competition.swarm_pilot --data "$SWARM_OUT/data-pilot-screen" --output "$SWARM_OUT/pilot" \
+  --preflight "$SWARM_OUT/reference-pilot-screen/preflight.json" --calibration "$SWARM_OUT/calibration/frozen.json" \
   --checkpoint meta-models/Muse-Glimmer-30B --policy-revision 1297fd7dfeac4598948a5d15886968435c81c2b7 \
   --endpoint "$SWARM_ENDPOINT_A" --endpoint "$SWARM_ENDPOINT_B" --gpu-count "$SWARM_SERVING_GPUS" --backend "$SWARM_SANDBOX_BACKEND"
-python -m competition.swarm_reference regrade --data "$SWARM_OUT/data" --pilot "$SWARM_OUT/pilot" \
-  --preflight "$SWARM_OUT/reference/preflight.json" --out "$SWARM_OUT/regrade" --backend "$SWARM_SANDBOX_BACKEND"
+python -m competition.swarm_reference regrade --data "$SWARM_OUT/data-pilot-screen" --pilot "$SWARM_OUT/pilot" \
+  --preflight "$SWARM_OUT/reference-pilot-screen/preflight.json" --out "$SWARM_OUT/regrade" --backend "$SWARM_SANDBOX_BACKEND"
 ```
 
 For a second pilot, pass the first pilot directory through `--first-pilot` and use a fresh output directory. For the lower rating range rebuild the data with `--min-rating 1000 --max-rating 1500` and preflight that split. The pilot excludes problems already used.
