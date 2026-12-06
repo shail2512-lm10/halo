@@ -83,3 +83,7 @@ def test_gateway_verification_and_backend_errors(gateway):
     code, response = _request(port, "POST", "/v1/chat/completions", payload)
     assert code == 429
     assert "credentials or details" not in json.dumps(response)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

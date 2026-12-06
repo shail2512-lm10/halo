@@ -28,3 +28,7 @@ def test_missing_policy_inputs_are_reported_by_name(tmp_path):
     with pytest.raises(ValueError, match="WHITECIRCLE_API_KEY"):
         policy_config(tmp_path, {})
     assert not (tmp_path / "policy-config.json").exists()
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

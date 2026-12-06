@@ -2,6 +2,8 @@ import json
 import subprocess
 import sys
 
+import pytest
+
 from competition.swarm_authored_tasks import authored_pairs
 from competition.swarm_data_selection import prepare_splits
 
@@ -62,3 +64,7 @@ def test_authored_tasks_pass_through_catalog_filter_and_keep_references_private(
         assert [row["problem_id"] for row in public] == audit["retained"][split]
         assert [row["problem_id"] for row in hidden] == audit["retained"][split]
         assert all("reference" not in row and "private_tests" not in row for row in public)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

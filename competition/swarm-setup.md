@@ -61,6 +61,20 @@ Run it from the same Modal profile as `halo-runs` and `huggingface-secret`. It u
 
 The December 5 run passed both handoffs. The rewarded answer's probability rose from 50.18% to 52.02% after the first update and to 54.14% after the second. Both vLLM starts agreed at each checkpoint. The trainer's second step loaded the same weight digest that the first step published. [Modal run](https://modal.com/apps/shail251298/main/ap-9W9tyOGcALBiO3cmtbYldq)
 
+## Live weight transfer test
+
+Run Halo's weight-transfer test on the cached 30B Glimmer release with two trainer ranks and one vLLM worker on three B200s. The test checks that an unchanged push preserves the served distribution, a real optimizer step changes it, and the updated server agrees with the trainer. The sandbox binds the API and NCCL rendezvous to loopback.
+
+```bash
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_nccl_smoke
+```
+
+Pass `--probe-image` to check the separate trainer and server Python environments without allocating GPUs. The launcher places kernel caches on writable sandbox storage and fixes the NCCL rendezvous port below Modal's ephemeral range. The test uses Halo's cross-entropy optimizer step. The three-role swarm still needs a trainer entry point that computes the loss over each team's sampled tokens and weights the teams equally.
+
+The December 5 run passed all ten checks. Each push transferred 1,436 tensors. Pushing unchanged weights and restoring the base both reproduced all 2,025 served log probabilities exactly. After the optimizer step, the mean gap between the updated trainer and vLLM fell from 0.81653 nats with the old weights to 0.00388 nats with the new weights. [Modal run](https://modal.com/apps/shail251298/main/ap-Y8nx99ek0qwfZIXzfJQMMh)
+
+vLLM logged a port-inspection error during shutdown after the checks passed. The Modal run exited successfully and released the GPU sandbox.
+
 ## Evaluation routes
 
 Freeze one task revision, one harness version, one tool configuration and one budget per suite before comparing the base and trained checkpoints. Use a development run to debug the harness. Record the exact task IDs, judge settings, metrics, latency and cost. A subset score needs its task coverage reported alongside it.

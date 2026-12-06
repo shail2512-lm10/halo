@@ -43,3 +43,7 @@ def test_failed_gpu_stage_releases_its_single_gpu(monkeypatch):
     with pytest.raises(RuntimeError, match="worker error"):
         swarm_online_smoke._run_gpu(swarm_online_smoke.train_image, "swarm_online_update")
     assert released == [True]
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

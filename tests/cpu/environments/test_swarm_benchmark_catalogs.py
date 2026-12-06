@@ -36,3 +36,7 @@ def test_catalog_deduplicates_identical_items_and_refuses_conflicts():
     assert _build_catalog(source, [task, task])["problems"] == [task]
     with pytest.raises(ValueError, match="conflicting statements"):
         _build_catalog(source, [task, {**task, "statement": "different"}])
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

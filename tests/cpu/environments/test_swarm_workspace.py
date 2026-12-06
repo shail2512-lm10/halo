@@ -116,3 +116,7 @@ def test_original_fixture_reproduces_bug_and_correct_patch(task_id, broken, fixe
         [sys.executable, "-c", task.starter], input=stdin, capture_output=True, text=True, timeout=2, check=True
     )
     assert broken_result.stdout != expected
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
