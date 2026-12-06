@@ -89,6 +89,7 @@ def main(
     rollouts_only: bool = False,
     data: str = str(SWARM / "data-pilot-screen"),
     preflight: str = str(SWARM / "reference-pilot-screen/preflight.json"),
+    mixed_reward_retries: int = 0,
 ):
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", run_id) or not 1 <= steps <= 2:
@@ -96,6 +97,8 @@ def main(
     problem_ids = [key.strip() for key in problems.split(",")]
     if not 1 <= len(problem_ids) <= 4 or not 1 <= reviewer_tokens <= 4096:
         raise ValueError("provide one to four training problems and a reviewer cap up to 4096 tokens")
+    if not 0 <= mixed_reward_retries <= 2:
+        raise ValueError("allow at most two extra rollout attempts per tied training round")
     key = os.environ.get("WHITECIRCLE_API_KEY")
     if not key:
         raise ValueError("load WHITECIRCLE_API_KEY from your ignored .env into the calling environment")
@@ -103,17 +106,22 @@ def main(
     frozen = Path(calibration_file).read_text()
     root = SWARM / "training" / run_id
     checkpoint, revision, source = BASE, REVISION, BASE_PATH
+    teams_per_round = len(problem_ids) * 4
     for step in range(steps + 1):
-        folder = root / f"round-{step}"
         ids = problem_ids if step < steps else problem_ids[:1]
-        metrics = collect.remote(
-            str(folder), data, preflight, frozen, checkpoint, revision, ids, seed + step * len(problem_ids) * 4,
-            reviewer_tokens,
-        )
-        logger.info("Rollout round %s completed. %s", step, json.dumps(metrics))
-        if rollouts_only or step == steps:
-            return
-        if not metrics["mixed_groups"]:
+        for attempt in range(mixed_reward_retries + 1):
+            round_name = f"round-{step}" if attempt == 0 else f"round-{step}-retry-{attempt}"
+            folder = root / round_name
+            round_seed = seed + (step + attempt * (steps + 1)) * teams_per_round
+            metrics = collect.remote(
+                str(folder), data, preflight, frozen, checkpoint, revision, ids, round_seed, reviewer_tokens,
+            )
+            logger.info("Rollout %s completed. %s", round_name, json.dumps(metrics))
+            if rollouts_only or step == steps:
+                return
+            if metrics["mixed_groups"]:
+                break
+        else:
             raise RuntimeError("all four-team groups tied. The current policy has no relative training signal.")
         target = ROOT / f"swarm-train-{run_id}-{step + 1}"
         result = _train(source, folder, target, world_size=4)

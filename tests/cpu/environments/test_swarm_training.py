@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from competition import swarm_training_modal
 from competition.swarm_training_batch import TrainingRole, load_training_groups, role_policy_loss
 from competition.swarm_training_rollout import _bounded_generate
 from competition.swarm_training_step import _role_logprobs
@@ -105,6 +106,40 @@ def test_smoke_budget_limits_only_the_reviewer():
     _bounded_generate(generate, 1500, [], 2048, 0)
     _bounded_generate(generate, 1500, [], 4096, 1)
     assert budgets == [2048, 1500]
+
+
+def test_tied_round_retries_the_same_checkpoint_with_an_unused_seed(tmp_path, monkeypatch):
+    calibration = tmp_path / "frozen.json"
+    calibration.write_text("{}")
+    collected = []
+    updates = []
+
+    def collect(folder, data, preflight, frozen, checkpoint, revision, ids, seed, reviewer_tokens):
+        name = Path(folder).name
+        collected.append((name, checkpoint, seed))
+        return {"mixed_groups": int(name != "round-1")}
+
+    def train(source, folder, target, world_size):
+        updates.append((source.name, folder.name, target.name))
+        return {"status": "updated"}
+
+    rollouts = SimpleNamespace(with_options=lambda **kwargs: SimpleNamespace(remote=collect))
+    monkeypatch.setattr(swarm_training_modal, "rollouts", rollouts)
+    monkeypatch.setattr(swarm_training_modal, "_train", train)
+    monkeypatch.setenv("WHITECIRCLE_API_KEY", "unused")
+
+    swarm_training_modal.main("test", "authored:test", str(calibration), mixed_reward_retries=1)
+
+    assert collected == [
+        ("round-0", swarm_training_modal.BASE, 42),
+        ("round-1", "swarm-train-test-1", 46),
+        ("round-1-retry-1", "swarm-train-test-1", 58),
+        ("round-2", "swarm-train-test-2", 50),
+    ]
+    assert updates == [
+        (swarm_training_modal.REVISION, "round-0", "swarm-train-test-1"),
+        ("swarm-train-test-1", "round-1-retry-1", "swarm-train-test-2"),
+    ]
 
 
 if __name__ == "__main__":

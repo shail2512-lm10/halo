@@ -79,7 +79,7 @@ vLLM logged a port-inspection error during shutdown after the checks passed. The
 
 The training entry point reads one to four reference-checked training problems and collects four teams per problem. It trains on the exact sampled token IDs, using one advantage for all three roles on a team. It divides each team's loss by that team's sampled token count and averages over teams. A batch with only tied groups stops before an optimizer step.
 
-Deploy the private rollout app and export `WHITECIRCLE_API_KEY` from the existing ignored `.env`. Use a unique run ID and pass the same arguments to resume. The launcher reads `data-pilot-screen` and its matching reference report by default.
+Deploy the private rollout app and export `WHITECIRCLE_API_KEY` from the existing ignored `.env`. Use a unique run ID and preserve the rollout settings when resuming it. The launcher reads `data-pilot-screen` and its matching reference report by default. `--mixed-reward-retries 2` allows up to two fresh batches from the same checkpoint after a tied training round. Each retry uses new seeds and its own round directory.
 
 ```bash
 modal deploy competition/swarm_modal.py
@@ -92,6 +92,8 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_training_moda
 The trainer uses four B200s with FSDP2. The two replicas each use two B200s. The trainer publishes weights and optimizer state in `halo-runs` before a new pair of replicas checks the new checkpoint and samples from it. A completed round records its sampled tokens, integrity verdicts and update metrics under `/swarm/training/<run-id>/`.
 
 On December 6, the first batch scored 16 teams over 118,562 sampled tokens. All four teams passed the authored shipment task and all teams failed each of the three contest tasks. The zero mixed groups stopped the run before allocating trainer GPUs. The smaller optimizer smoke uses the shipment task and a 2,275-token reviewer budget. The four successful reviewers in the first batch had used between 1,956 and 2,385 tokens. [First Modal run](https://modal.com/apps/shail251298/main/ap-7XVqyFJRYTKtbArYcPbNBk)
+
+The smaller run's first group scored 1, 0, 1 and 0 across 20,068 sampled tokens. The update's gradient norm was 5.0 before clipping and the mean sampled log probability gap was 0.01315 nats. Halo saved the updated weights and all four optimizer shards as `swarm-train-team-smoke-02-1`. Both vLLM replicas served that checkpoint for the next group of four teams. All four reviewers hit the 2,275-token cap before committing a solution, so the 19,314-token batch had four zero rewards and triggered the tied-group guard. [Smaller Modal run](https://modal.com/apps/shail251298/main/ap-nCllukjoPbxjyvz7FVuaWD)
 
 ## Evaluation routes
 
