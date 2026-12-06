@@ -32,6 +32,8 @@ def rollouts(folder, data, preflight, calibration, checkpoint, revision, problem
     from competition.swarm_training_rollout import collect_round  # noqa: PLC0415 - remote-only Halo dependency.
 
     volume.reload()
+    if checkpoint != BASE and not (ROOT / checkpoint / "swarm_update.json").is_file():
+        raise ValueError("start from a checkpoint published by the team trainer")
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     frozen = folder / "frozen.json"
@@ -90,6 +92,7 @@ def main(
     data: str = str(SWARM / "data-pilot-screen"),
     preflight: str = str(SWARM / "reference-pilot-screen/preflight.json"),
     mixed_reward_retries: int = 0,
+    start_checkpoint: str = "",
 ):
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", run_id) or not 1 <= steps <= 2:
@@ -99,6 +102,8 @@ def main(
         raise ValueError("provide one to four training problems and a reviewer cap up to 4096 tokens")
     if not 0 <= mixed_reward_retries <= 2:
         raise ValueError("allow at most two extra rollout attempts per tied training round")
+    if start_checkpoint and not re.fullmatch(r"swarm-train-[A-Za-z0-9_-]{1,50}-[12]", start_checkpoint):
+        raise ValueError("provide the directory name of a published team checkpoint")
     key = os.environ.get("WHITECIRCLE_API_KEY")
     if not key:
         raise ValueError("load WHITECIRCLE_API_KEY from your ignored .env into the calling environment")
@@ -106,6 +111,9 @@ def main(
     frozen = Path(calibration_file).read_text()
     root = SWARM / "training" / run_id
     checkpoint, revision, source = BASE, REVISION, BASE_PATH
+    if start_checkpoint:
+        checkpoint = revision = start_checkpoint
+        source = ROOT / checkpoint
     teams_per_round = len(problem_ids) * 4
     for step in range(steps + 1):
         ids = problem_ids if step < steps else problem_ids[:1]

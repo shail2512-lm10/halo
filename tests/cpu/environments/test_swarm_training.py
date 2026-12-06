@@ -108,7 +108,8 @@ def test_smoke_budget_limits_only_the_reviewer():
     assert budgets == [2048, 1500]
 
 
-def test_tied_round_retries_the_same_checkpoint_with_an_unused_seed(tmp_path, monkeypatch):
+@pytest.mark.parametrize("start_checkpoint", ["", "swarm-train-source-1"])
+def test_tied_round_retries_the_same_checkpoint_with_an_unused_seed(tmp_path, monkeypatch, start_checkpoint):
     calibration = tmp_path / "frozen.json"
     calibration.write_text("{}")
     collected = []
@@ -128,16 +129,18 @@ def test_tied_round_retries_the_same_checkpoint_with_an_unused_seed(tmp_path, mo
     monkeypatch.setattr(swarm_training_modal, "_train", train)
     monkeypatch.setenv("WHITECIRCLE_API_KEY", "unused")
 
-    swarm_training_modal.main("test", "authored:test", str(calibration), mixed_reward_retries=1)
+    swarm_training_modal.main(
+        "test", "authored:test", str(calibration), mixed_reward_retries=1, start_checkpoint=start_checkpoint,
+    )
 
     assert collected == [
-        ("round-0", swarm_training_modal.BASE, 42),
+        ("round-0", start_checkpoint or swarm_training_modal.BASE, 42),
         ("round-1", "swarm-train-test-1", 46),
         ("round-1-retry-1", "swarm-train-test-1", 58),
         ("round-2", "swarm-train-test-2", 50),
     ]
     assert updates == [
-        (swarm_training_modal.REVISION, "round-0", "swarm-train-test-1"),
+        (start_checkpoint or swarm_training_modal.REVISION, "round-0", "swarm-train-test-1"),
         ("swarm-train-test-1", "round-1-retry-1", "swarm-train-test-2"),
     ]
 
