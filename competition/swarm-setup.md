@@ -79,6 +79,8 @@ vLLM logged a port-inspection error during shutdown after the checks passed. The
 
 The training entry point reads one to four reference-checked training problems and collects four teams per problem. It trains on the exact sampled token IDs, using one advantage for all three roles on a team. It divides each team's loss by that team's sampled token count and averages over teams. A batch with only tied groups stops before an optimizer step.
 
+This launcher runs synchronous online GRPO. The two replicas collect teams in parallel. Halo waits for the scored batch, updates the policy, publishes its checkpoint to the Volume, and then starts the next round. The launcher uses no rollout prefetch.
+
 Deploy the private rollout app and export `WHITECIRCLE_API_KEY` from the existing ignored `.env`. Use a unique run ID and preserve the rollout settings when resuming it. The launcher reads `data-pilot-screen` and its matching reference report by default. `--mixed-reward-retries 2` allows up to two fresh batches from the same checkpoint after a tied training round. Each retry uses new seeds and its own round directory. To start a new run with different rollout settings, use a new run ID and pass the published checkpoint name to `--start-checkpoint`. The trainer restores that checkpoint's optimizer shards before updating the policy.
 
 ```bash
@@ -89,7 +91,17 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_training_moda
   --calibration-file "$SWARM_OUT/calibration/frozen.json"
 ```
 
-The trainer uses four B200s with FSDP2 and requests 192 GiB of host RAM to restore the optimizer shards. The two replicas each use two B200s. The trainer publishes weights and optimizer state in `halo-runs` before a new pair of replicas checks the new checkpoint and samples from it. A completed round records its sampled tokens, integrity verdicts and update metrics under `/swarm/training/<run-id>/`.
+The trainer uses four B200s with FSDP2 and requests 192 GiB of host RAM to restore the optimizer shards. By default each rollout replica uses two B200s. Pass `--rollout-gpu H200` or `--rollout-gpu H100` on a new smoke run to request one Hopper GPU per replica. That profile serves text with a 16,384-token context, up to four sequences, and a 4,096-token scheduler budget. Modal can provide an H200 at the H100 rate. Use `--rollout-gpu 'H100!'` to require an H100 for a controlled comparison. A completed round records its sampled tokens, integrity verdicts and update metrics under `/swarm/training/<run-id>/`. [Modal GPU selection](https://modal.com/docs/guide/gpu)
+
+On December 6, each profile served `swarm-train-team-smoke-02-1` for two serial requests with 60 and 9,860 input tokens. Each request generated 512 tokens with aligned sampled IDs and log probabilities. The Hopper profiles loaded 52.07 GiB of model weights each in text-only mode. vLLM reserved 17.79 GiB for KV cache on the H100, 73.55 GiB on the H200 and 128.77 GiB per B200. The full B200 profile loaded 29.44 GiB of model weights per GPU. [H100 run](https://modal.com/apps/shail251298/main/ap-32UB4Q7AzflfYUwwudDJ1p), [H200 run](https://modal.com/apps/shail251298/main/ap-TgKDfwzvnZj8zHQAnwirgd), [B200 run](https://modal.com/apps/shail251298/main/ap-EONLUXs2duSitjGxC2Qo0a)
+
+| Rollout profile | Short request | Long request | GPU cost per million sampled tokens |
+|---|---:|---:|---:|
+| One H100 | 46.06 tokens/s | 43.28 tokens/s | $26.72 |
+| One H200 | 61.93 tokens/s | 56.92 tokens/s | $23.38 |
+| Two B200s | 120.36 tokens/s | 113.88 tokens/s | $35.56 |
+
+Times cover prefill and generation after startup. The cost estimate uses the two observed request times and Modal's GPU rates. It excludes startup, idle time, CPU, memory and grading. [Modal pricing](https://modal.com/pricing)
 
 On December 6, the first batch scored 16 teams over 118,562 sampled tokens. All four teams passed the authored shipment task and all teams failed each of the three contest tasks. The zero mixed groups stopped the run before allocating trainer GPUs. The smaller optimizer smoke uses the shipment task and a 2,275-token reviewer budget. The four successful reviewers in the first batch had used between 1,956 and 2,385 tokens. [First Modal run](https://modal.com/apps/shail251298/main/ap-7XVqyFJRYTKtbArYcPbNBk)
 
@@ -99,7 +111,9 @@ Two retries at the 2,275-token cap scored four zero rewards each, over 20,233 an
 
 The restart used the first checkpoint, a 2,800-token reviewer budget and two original training tasks. The first eight teams earned zero across 46,397 sampled tokens. In the retry, the shipment group still earned zero, and the service-desk group scored 0, 1, 1 and 1. The retry used 45,229 sampled tokens. [Restart run](https://modal.com/apps/shail251298/main/ap-ZFiw4EihQX10cYAvNACjJp)
 
-The second trainer exited after loading the first update's model and before publishing a checkpoint. Its four optimizer shards total about 104 GiB and are read on the host before Halo applies the state. The first resume requested 96 GiB of host RAM. Modal rejected the launch with the larger reservation because the workspace reached its spend limit. After the limit is cleared, rerun this command to reuse the two recorded batches and retry the update.
+The second trainer's first attempt exited after loading the first update's model. Its four optimizer shards total about 104 GiB and are read on the host before Halo applies the state. The first resume requested 96 GiB of host RAM. The workspace spend limit delayed the next attempt. With 192 GiB reserved, Halo restored the optimizer shards and published `swarm-train-team-resume-smoke-1`. The gradient norm was 2.140625 before clipping and the mean sampled log probability gap was 0.01282 nats. The command below reuses the two recorded batches. [Completed update](https://modal.com/apps/shail251298/main/ap-NVHIQdXoJxTqVpsbmLH3D7)
+
+The compact deployment also loaded the second checkpoint on one H100 and captured all 128 sampled token IDs and log probabilities for a live request. [Compact checkpoint check](https://modal.com/apps/shail251298/main/ap-5AvOqPDD6hAq5FRAUTqgkp)
 
 ```bash
 MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_training_modal \

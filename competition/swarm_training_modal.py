@@ -28,7 +28,8 @@ BASE_PATH = Path("/mnt/halo/hf/hub") / ("models--" + BASE.replace("/", "--")) / 
 
 
 @app.function(image=image, volumes={"/mnt/halo": volume}, timeout=3000, max_containers=1)
-def rollouts(folder, data, preflight, calibration, checkpoint, revision, problem_ids, seed, reviewer_tokens):
+def rollouts(folder, data, preflight, calibration, checkpoint, revision, problem_ids, seed, reviewer_tokens,
+             rollout_gpu):
     from competition.swarm_training_rollout import collect_round  # noqa: PLC0415 - remote-only Halo dependency.
 
     volume.reload()
@@ -44,7 +45,7 @@ def rollouts(folder, data, preflight, calibration, checkpoint, revision, problem
         return collect_round(
             folder, data=Path(data), preflight=Path(preflight), frozen=frozen,
             checkpoint=checkpoint, revision=revision, problem_ids=problem_ids, seed=seed,
-            reviewer_tokens=reviewer_tokens,
+            reviewer_tokens=reviewer_tokens, rollout_gpu=rollout_gpu,
         )
     finally:
         volume.commit()
@@ -97,6 +98,7 @@ def main(
     preflight: str = str(SWARM / "reference-pilot-screen/preflight.json"),
     mixed_reward_retries: int = 0,
     start_checkpoint: str = "",
+    rollout_gpu: str = "",
 ):
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", run_id) or not 1 <= steps <= 2:
@@ -108,6 +110,8 @@ def main(
         raise ValueError("allow at most two extra rollout attempts per tied training round")
     if start_checkpoint and not re.fullmatch(r"swarm-train-[A-Za-z0-9_-]{1,50}-[12]", start_checkpoint):
         raise ValueError("provide the directory name of a published team checkpoint")
+    if rollout_gpu not in {"", "H100", "H100!", "H200"}:
+        raise ValueError("pick H100, H100! or H200 for one Hopper GPU per rollout replica")
     key = os.environ.get("WHITECIRCLE_API_KEY")
     if not key:
         raise ValueError("load WHITECIRCLE_API_KEY from your ignored .env into the calling environment")
@@ -127,6 +131,7 @@ def main(
             round_seed = seed + (step + attempt * (steps + 1)) * teams_per_round
             metrics = collect.remote(
                 str(folder), data, preflight, frozen, checkpoint, revision, ids, round_seed, reviewer_tokens,
+                rollout_gpu,
             )
             logger.info("Rollout %s completed. %s", round_name, json.dumps(metrics))
             if rollouts_only or step == steps:

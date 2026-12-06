@@ -100,5 +100,14 @@ def test_modal_replica_pins_checkpoint_and_checks_returned_trace():
     assert worker.generate.remote.call_args.args[0]["model"] == "swarm-step-2"
 
 
+def test_modal_training_can_select_a_single_hopper_gpu():
+    engine = Mock()
+    with patch("modal.Cls.from_name", return_value=engine):
+        VllmGenerator("modal://1", "swarm-step-2", training=True, rollout_gpu="H100")
+
+    engine.with_options.assert_called_once_with(gpu="H100", scaledown_window=60, max_containers=1)
+    engine.with_options.return_value.assert_called_once_with(checkpoint="swarm-step-2", replica=1, compact=True)
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

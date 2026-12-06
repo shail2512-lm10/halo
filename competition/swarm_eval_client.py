@@ -14,16 +14,21 @@ from halo.weight_sync.clients.vllm import VLLMWeightSyncClient
 
 class VllmGenerator:
     def __init__(
-        self, endpoint: str, checkpoint: str, *, temperature: float = 1.0, training: bool = False
+        self, endpoint: str, checkpoint: str, *, temperature: float = 1.0, training: bool = False,
+        rollout_gpu: str = "",
     ):
         self.modal_engine = None
         if endpoint.startswith("modal://"):
             if endpoint not in {"modal://0", "modal://1"}:
                 raise ValueError("Expected modal://0 or modal://1")
             engine = modal.Cls.from_name("halo-swarm-vllm", "SwarmEngine")
-            if training:
-                engine = engine.with_options(scaledown_window=60, max_containers=1)
-            self.modal_engine = engine(checkpoint=checkpoint, replica=int(endpoint[-1]))
+            if rollout_gpu:
+                engine = engine.with_options(gpu=rollout_gpu, scaledown_window=60, max_containers=1)
+                self.modal_engine = engine(checkpoint=checkpoint, replica=int(endpoint[-1]), compact=True)
+            else:
+                if training:
+                    engine = engine.with_options(scaledown_window=60, max_containers=1)
+                self.modal_engine = engine(checkpoint=checkpoint, replica=int(endpoint[-1]))
         self.endpoint = endpoint.rstrip("/").removesuffix("/v1") + "/v1/chat/completions"
         self.checkpoint = checkpoint
         self.temperature = temperature

@@ -124,16 +124,16 @@ def test_trainer_reports_worker_exit_code_and_releases_sandbox(tmp_path, monkeyp
     assert terminated == [True]
 
 
-@pytest.mark.parametrize("start_checkpoint", ["", "swarm-train-source-1"])
-def test_tied_round_retries_the_same_checkpoint_with_an_unused_seed(tmp_path, monkeypatch, start_checkpoint):
+@pytest.mark.parametrize(("start_checkpoint", "rollout_gpu"), [("", ""), ("swarm-train-source-1", "H100")])
+def test_tied_round_retries_the_same_checkpoint_with_an_unused_seed(tmp_path, monkeypatch, start_checkpoint, rollout_gpu):
     calibration = tmp_path / "frozen.json"
     calibration.write_text("{}")
     collected = []
     updates = []
 
-    def collect(folder, data, preflight, frozen, checkpoint, revision, ids, seed, reviewer_tokens):
+    def collect(folder, data, preflight, frozen, checkpoint, revision, ids, seed, reviewer_tokens, rollout_gpu):
         name = Path(folder).name
-        collected.append((name, checkpoint, seed))
+        collected.append((name, checkpoint, seed, rollout_gpu))
         return {"mixed_groups": int(name != "round-1")}
 
     def train(source, folder, target, world_size):
@@ -147,13 +147,14 @@ def test_tied_round_retries_the_same_checkpoint_with_an_unused_seed(tmp_path, mo
 
     swarm_training_modal.main(
         "test", "authored:test", str(calibration), mixed_reward_retries=1, start_checkpoint=start_checkpoint,
+        rollout_gpu=rollout_gpu,
     )
 
     assert collected == [
-        ("round-0", start_checkpoint or swarm_training_modal.BASE, 42),
-        ("round-1", "swarm-train-test-1", 46),
-        ("round-1-retry-1", "swarm-train-test-1", 58),
-        ("round-2", "swarm-train-test-2", 50),
+        ("round-0", start_checkpoint or swarm_training_modal.BASE, 42, rollout_gpu),
+        ("round-1", "swarm-train-test-1", 46, rollout_gpu),
+        ("round-1-retry-1", "swarm-train-test-1", 58, rollout_gpu),
+        ("round-2", "swarm-train-test-2", 50, rollout_gpu),
     ]
     assert updates == [
         (start_checkpoint or swarm_training_modal.REVISION, "round-0", "swarm-train-test-1"),

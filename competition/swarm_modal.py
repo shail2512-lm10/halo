@@ -50,6 +50,7 @@ image = (
 class SwarmEngine:
     checkpoint: str = modal.parameter()
     replica: int = modal.parameter()
+    compact: bool = modal.parameter(default=False)
 
     @modal.enter()
     def start(self):
@@ -65,10 +66,16 @@ class SwarmEngine:
                 raise ValueError(f"Missing exported model at {model}")
         else:
             raise ValueError(f"Unknown swarm checkpoint {model!r}")
+        serving_args = ["--tensor-parallel-size", "2"]
+        if self.compact:
+            serving_args = [
+                "--tensor-parallel-size", "1", "--language-model-only", "--max-model-len", "16384",
+                "--max-num-seqs", "4", "--max-num-batched-tokens", "4096", "--gpu-memory-utilization", "0.92",
+            ]
         self.process = subprocess.Popen(
             [
                 "vllm", "serve", model, *revision_args, "--served-model-name", self.checkpoint,
-                "--host", "127.0.0.1", "--port", "8000", "--tensor-parallel-size", "2",
+                "--host", "127.0.0.1", "--port", "8000", *serving_args,
                 "--return-tokens-as-token-ids", "--logprobs-mode", "processed_logprobs",
                 "--moe-backend", "triton", "--enable-auto-tool-choice", "--tool-call-parser", "muse_glimmer",
                 "--reasoning-parser", "muse_glimmer", "--chat-template", "/" + TEMPLATE,

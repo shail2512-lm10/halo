@@ -43,7 +43,8 @@ async def _collect_teams(server, cases, calibration, settings, reviewer_tokens):
         await scorer.aclose()
 
 
-def collect_round(folder, *, data, preflight, frozen, checkpoint, revision, problem_ids, seed, reviewer_tokens):
+def collect_round(folder, *, data, preflight, frozen, checkpoint, revision, problem_ids, seed, reviewer_tokens,
+                  rollout_gpu=""):
     """Two independent vLLM replicas collect one version and persist the complete scored batch."""
     public_path = data / "train.jsonl"
     private_path = data / "train.private.jsonl"
@@ -65,6 +66,8 @@ def collect_round(folder, *, data, preflight, frozen, checkpoint, revision, prob
     }
     if reviewer_tokens != _FINAL_TOKENS:
         manifest["reviewer_tokens"] = reviewer_tokens
+    if rollout_gpu:
+        manifest["rollout_gpu"] = rollout_gpu
     folder.mkdir(parents=True, exist_ok=True)
     manifest_path = folder / "round.json"
     if manifest_path.exists() and _read(manifest_path) != manifest:
@@ -74,7 +77,7 @@ def collect_round(folder, *, data, preflight, frozen, checkpoint, revision, prob
     if summary.exists():
         return _read(summary)
 
-    servers = [VllmGenerator(f"modal://{i}", checkpoint, training=True) for i in range(2)]
+    servers = [VllmGenerator(f"modal://{i}", checkpoint, training=True, rollout_gpu=rollout_gpu) for i in range(2)]
     cases = [
         (folder / problem / f"team-{slot}", public[problem], private[problem], seed + index * 4 + slot)
         for index, problem in enumerate(problem_ids)
