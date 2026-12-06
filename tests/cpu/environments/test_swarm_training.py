@@ -1,3 +1,4 @@
+import hashlib
 import json
 from io import StringIO
 from pathlib import Path
@@ -6,10 +7,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from competition import swarm_training_modal
+from competition import swarm_training_modal, swarm_training_step
 from competition.swarm_training_batch import TrainingRole, load_training_groups, role_policy_loss
 from competition.swarm_training_rollout import _bounded_generate
-from competition.swarm_training_step import _role_logprobs
+from competition.swarm_training_step import _role_logprobs, run
 
 
 def _record(root, index, reward, token_counts):
@@ -116,10 +117,15 @@ def test_trainer_reports_worker_exit_code_and_releases_sandbox(tmp_path, monkeyp
         exec=lambda *args, **kwargs: process,
         terminate=lambda *, wait: terminated.append(wait),
     )
-    monkeypatch.setattr(swarm_training_modal.modal.Sandbox, "create", lambda *args, **kwargs: sandbox)
+    def create(*args, image, gpu, **kwargs):
+        assert gpu == "H200:4"
+        assert image is swarm_training_modal.hopper_image
+        return sandbox
+
+    monkeypatch.setattr(swarm_training_modal.modal.Sandbox, "create", create)
 
     with pytest.raises(RuntimeError, match="exit status 137"):
-        swarm_training_modal._train(tmp_path, tmp_path, tmp_path, world_size=4)
+        swarm_training_modal._train(tmp_path, tmp_path, tmp_path, world_size=4, trainer_gpu="H200")
 
     assert terminated == [True]
 
@@ -136,7 +142,8 @@ def test_tied_round_retries_the_same_checkpoint_with_an_unused_seed(tmp_path, mo
         collected.append((name, checkpoint, seed, rollout_gpu))
         return {"mixed_groups": int(name != "round-1")}
 
-    def train(source, folder, target, world_size):
+    def train(source, folder, target, world_size, *, trainer_gpu, policy_lag):
+        assert policy_lag == 0
         updates.append((source.name, folder.name, target.name))
         return {"status": "updated"}
 
@@ -147,7 +154,7 @@ def test_tied_round_retries_the_same_checkpoint_with_an_unused_seed(tmp_path, mo
 
     swarm_training_modal.main(
         "test", "authored:test", str(calibration), mixed_reward_retries=1, start_checkpoint=start_checkpoint,
-        rollout_gpu=rollout_gpu,
+        rollout_gpu=rollout_gpu, prefetch_depth=0,
     )
 
     assert collected == [
@@ -160,6 +167,103 @@ def test_tied_round_retries_the_same_checkpoint_with_an_unused_seed(tmp_path, mo
         (start_checkpoint or swarm_training_modal.REVISION, "round-0", "swarm-train-test-1"),
         ("swarm-train-test-1", "round-1-retry-1", "swarm-train-test-2"),
     ]
+
+
+@pytest.mark.parametrize("outcome", ["mixed", "tied", "trainer error"])
+def test_async_rollouts_overlap_the_optimizer_and_use_at_most_one_update_of_lag(tmp_path, monkeypatch, outcome):
+    calibration = tmp_path / "frozen.json"
+    calibration.write_text("{}")
+    events = []
+
+    def collect(folder, data, preflight, frozen, checkpoint, revision, ids, seed, reviewer_tokens, rollout_gpu):
+        assert rollout_gpu == "H200"
+        events.append(("collect", Path(folder).name, revision, seed))
+        return {"mixed_groups": 1}
+
+    def spawn(folder, data, preflight, frozen, checkpoint, revision, ids, seed, reviewer_tokens, rollout_gpu):
+        assert rollout_gpu == "H200"
+        events.append(("spawn", Path(folder).name, revision, seed))
+
+        def get():
+            events.append(("join",))
+            return {"mixed_groups": int(outcome == "mixed")}
+
+        return SimpleNamespace(get=get, cancel=lambda: events.append(("cancel",)))
+
+    def train(source, folder, target, world_size, *, trainer_gpu, policy_lag):
+        assert trainer_gpu == "B200"
+        events.append(("train", source.name, folder.name, policy_lag))
+        if outcome == "trainer error":
+            raise RuntimeError("trainer failed")
+        return {"status": "updated"}
+
+    handle = SimpleNamespace(remote=collect, spawn=spawn)
+    monkeypatch.setattr(swarm_training_modal, "rollouts", SimpleNamespace(with_options=lambda **kw: handle))
+    monkeypatch.setattr(swarm_training_modal, "_train", train)
+    monkeypatch.setenv("WHITECIRCLE_API_KEY", "unused")
+
+    if outcome == "trainer error":
+        with pytest.raises(RuntimeError, match="trainer failed"):
+            swarm_training_modal.main("test", "authored:test", str(calibration), steps=3)
+    else:
+        swarm_training_modal.main("test", "authored:test", str(calibration), steps=3)
+
+    assert events[:3] == [
+        ("collect", "round-0", swarm_training_modal.REVISION, 42),
+        ("spawn", "round-1-prefetch", swarm_training_modal.REVISION, 94),
+        ("train", swarm_training_modal.REVISION, "round-0", 0),
+    ]
+    if outcome == "trainer error":
+        assert events[3:] == [("cancel",)]
+        return
+    assert events[3] == ("join",)
+    if outcome == "mixed":
+        assert events[4:-1] == [
+            ("spawn", "round-2-prefetch", "swarm-train-test-1", 98),
+            ("train", "swarm-train-test-1", "round-1-prefetch", 1),
+            ("join",), ("train", "swarm-train-test-2", "round-2-prefetch", 1),
+        ]
+    else:
+        assert events[4:-1] == [
+            ("collect", "round-1", "swarm-train-test-1", 46), ("spawn", "round-2-prefetch", "swarm-train-test-1", 98),
+            ("train", "swarm-train-test-1", "round-1", 0), ("join",),
+            ("collect", "round-2", "swarm-train-test-2", 50), ("train", "swarm-train-test-2", "round-2", 0),
+        ]
+    assert events[-1] == ("collect", "round-3", "swarm-train-test-3", 54)
+
+
+def test_checkpoint_cache_accepts_only_the_expected_behavior_policy(tmp_path, monkeypatch):
+    batch = tmp_path / "batch"
+    batch.mkdir()
+    frozen = batch / "frozen.json"
+    frozen.write_text("{}")
+    manifest = {
+        "checkpoint": "parent", "revision": "parent", "problem_ids": ["authored:test"],
+        "frozen_sha256": hashlib.sha256(frozen.read_bytes()).hexdigest(),
+    }
+    (batch / "round.json").write_text(json.dumps(manifest))
+    (batch / "rollouts.json").write_text(json.dumps({"checkpoint": "parent", "revision": "parent"}))
+    parent, source, target = (tmp_path / name for name in ("parent", "current", "output"))
+    source.mkdir()
+    target.mkdir()
+    (source / "swarm_update.json").write_text(json.dumps({"checkpoint": source.name, "identity": {"source": str(parent)}}))
+    identity = {
+        "source": str(source), "round_sha256": hashlib.sha256((batch / "round.json").read_bytes()).hexdigest(),
+        "learning_rate": 1e-6, "epsilon": 0.2, "policy_lag": 1, "trainer_gpu": "H200",
+    }
+    (target / "swarm_update.json").write_text(json.dumps({"identity": identity}))
+    monkeypatch.setattr(swarm_training_step, "require_frozen_calibration", lambda _: {"policies": [], "veto_policies": []})
+    monkeypatch.setattr(swarm_training_step, "load_training_groups", lambda *args, **kwargs: [])
+    monkeypatch.setenv("RANK", "1")
+
+    run(source, batch, target, 1e-6, 0.2, policy_lag=1, trainer_gpu="H200")
+    with pytest.raises(ValueError, match="different update"):
+        run(source, batch, target, 1e-6, 0.2, policy_lag=1)
+    with pytest.raises(ValueError, match="rollout revision"):
+        run(source, batch, target, 1e-6, 0.2)
+    (source / "swarm_update.json").write_text(json.dumps({"checkpoint": source.name, "identity": {"source": "/other"}}))
+    with pytest.raises(ValueError, match="rollout revision"):
+        run(source, batch, target, 1e-6, 0.2, policy_lag=1)
 
 
 if __name__ == "__main__":

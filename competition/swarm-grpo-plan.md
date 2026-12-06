@@ -39,10 +39,10 @@ The workflow draws on [training swarms](https://huggingface.co/blog/training-swa
 - [ ] Run the public example suite once per draft in both workflows. Preserve malformed drafts and their public errors. Commit exactly one final program before hidden grading. All three calls share one checkpoint.
 - [ ] Replay one development problem through both workflows. Inspect the actual prompts, extracted programs and results. Confirm two public execution opportunities, one final submission and an 8,192-token generation cap per episode. Record actual input and output tokens and wall time.
 
-## 4. Connect the swarm to Halo online GRPO
+## 4. Connect the swarm to Halo async online GRPO
 
 - [ ] Start from the [Glimmer vLLM recipe](../examples/grpo/environmental/muse_glimmer/vllm/muse-glimmer-30b-exam-qa-full.yaml) at model revision `1297fd7dfeac4598948a5d15886968435c81c2b7`. Replace exam QA with the swarm environment. Keep its chat template, parsers, sampled-token-ID settings and initial optimizer settings. Verify the longest reviewer prompt and completion fit the context window and GPU memory.
-- [ ] Use four FSDP2 trainer GPUs on Modal and two individually addressable vLLM engines on Modal. Collect four independent teams per problem from the current policy with prefetch off. Save each role's actual prompt, sampled token IDs and behavior log probabilities, together with problem, team, role, seed, policy version, reward and termination status.
+- [ ] Use four FSDP2 trainer GPUs and two vLLM replicas on one H200 each. Collect four independent teams per problem and prefetch one batch while an update runs. Save each role's prompt, sampled token IDs and behavior log probabilities, together with problem, team, role, seed, policy version, reward and termination status. Record the behavior checkpoint's lag at each update and apply the clipped per-token policy ratio.
 - [ ] Center rewards across the four teams for each problem and retain the recipe's batch reward scaling. Assign each role its team's advantage. Mask prompts, copied drafts and execution output from the loss. Average over the team's own sampled tokens, then weight each team equally.
 - [ ] Compare the distributed reduction against a hand calculation with unequal team lengths. Rewards `[0, 0, 1, 1]` must give both signs of advantage. Equal rewards must give zero relative signal. Run Ruff, CPU conventions, affected CPU tests and the GPU tests covering the distributed change in the Halo image.
 
@@ -61,7 +61,7 @@ Reserve the $200 Bastion and $150 Nubis allocations and the Meta ($100), OpenAI 
 
 ## 6. Verify two updates, then train
 
-- [ ] Run two updates with four problems and four teams per problem. On a mixed-reward batch, verify a nonzero gradient, a successful weight push to both rollout servers and the new policy version on every role in the next batch. Reload the exported checkpoint and run one complete episode.
+- [ ] Run two updates with four problems and four teams per problem. Check that prefetch overlaps the first update and that the second update records its behavior revision and a lag of one. Check for a nonzero gradient on mixed rewards and verify both replicas serve the final published checkpoint.
 - [ ] Measure rollout, grading, update and sync time separately. Use the measured rate to budget up to 100 updates, reserving time for all final evaluation runs and the submission deadline. Record the planned update count before scaling.
 - [ ] Measure development swarm pass@1 every 20 updates. Choose the checkpoint with the highest development score, taking the earlier update on a tie. Retain the original checkpoint as the baseline. Freeze prompts, sampling settings, extraction, budgets and scoring limits on development data.
 
@@ -156,6 +156,6 @@ The pilot and evaluator use the Modal SDK in the controller and the two replica 
 
 Mount the Modal Volume `halo-runs` at `/mnt/halo` in the trainer. `SWARM_OUT=/mnt/halo/swarm` holds pilot inputs, audits and outputs. The rollout workers read trained models from `/mnt/halo/swarm/checkpoints/`. To serve a trained snapshot, finish exporting its full Hugging Face weights, config and tokenizer in a staging directory, rename the directory to a fresh name such as `swarm-step-0002`, then commit the Volume before requesting that name. Keep published directories immutable. Pass the directory name as the served checkpoint and policy revision. Each replica loads that exact directory on startup. For the base model, use the Hub ID and commit in the pilot command.
 
-The team GRPO launcher saves an immutable checkpoint after each update and checks both replicas before sampling for the next round. The same private replicas serve the pilot and evaluation clients. [Team GRPO on Modal](swarm-setup.md#team-grpo-on-modal) · [Modal training guide](../human-docs/modal.md)
+The team GRPO launcher requests one H200 per rollout replica. It prefetches one batch from an immutable checkpoint while the trainer publishes its successor. The trainer checks the behavior revision before each update, then both replicas load the final checkpoint for a serving check. [Team GRPO on Modal](swarm-setup.md#team-grpo-on-modal) · [Modal training guide](../human-docs/modal.md)
 
 Create both integrity policies in White Circle using [the policy definitions](swarm_integrity_policies.json). Attach both to the condition scoring authored assistant events and copy their IDs into [the environment example](.env.example).

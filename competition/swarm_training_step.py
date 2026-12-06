@@ -40,7 +40,7 @@ def _role_logprobs(model, role, device):
     return selective_logprobs(logits, target).flatten()
 
 
-def _step(model, optimizer, teams, rank, device, epsilon):
+def _step(model, optimizer, teams, rank, device, epsilon, policy_lag):
     groups = len(teams) // dist.get_world_size()
     stats = torch.zeros(3, device=device, dtype=torch.float64)
     for team in teams[rank::dist.get_world_size()]:
@@ -55,7 +55,10 @@ def _step(model, optimizer, teams, rank, device, epsilon):
     dist.all_reduce(stats)
     loss, gap, tokens = stats.tolist()
     if not math.isfinite(loss) or not math.isfinite(gap) or gap / tokens > 0.25:
-        raise RuntimeError(f"serving and training distributions disagree (mean sampled log-prob gap {gap / tokens:.5f})")
+        raise RuntimeError(
+            f"serving and training distributions disagree at policy lag {policy_lag} "
+            f"(mean sampled log-prob gap {gap / tokens:.5f})"
+        )
     reshard_fsdp2_modules(model)
     trainable = [parameter for parameter in model.parameters() if parameter.requires_grad]
     norm = torch.nn.utils.clip_grad_norm_(trainable, max_norm=1.0, error_if_nonfinite=True)
@@ -81,13 +84,24 @@ def _write_result(result):
     sys.stdout.flush()
 
 
-def run(source, batch, output, learning_rate, epsilon):
+def run(source, batch, output, learning_rate, epsilon, *, policy_lag=0, trainer_gpu="B200"):
+    if policy_lag not in (0, 1):
+        raise ValueError("policy lag must be zero or one")
     manifest_bytes = (batch / "round.json").read_bytes()
     manifest = json.loads(manifest_bytes)
     summary = json.loads((batch / "rollouts.json").read_text())
     frozen = batch / "frozen.json"
+    expected_revision = source.name
+    source_record = source / "swarm_update.json"
+    if policy_lag:
+        if not source_record.is_file():
+            raise ValueError("cannot verify the rollout revision without the trainer checkpoint's update record")
+        published = json.loads(source_record.read_text())
+        expected_revision = Path(published["identity"]["source"]).name
+        if published["checkpoint"] != source.name or expected_revision == source.name:
+            raise ValueError("cannot verify the rollout revision from the trainer checkpoint's parent")
     if (
-        source.name != manifest["revision"] or summary["revision"] != manifest["revision"]
+        expected_revision != manifest["revision"] or summary["revision"] != manifest["revision"]
         or summary["checkpoint"] != manifest["checkpoint"]
         or hashlib.sha256(frozen.read_bytes()).hexdigest() != manifest["frozen_sha256"]
     ):
@@ -101,6 +115,11 @@ def run(source, batch, output, learning_rate, epsilon):
         "source": str(source), "round_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
         "learning_rate": learning_rate, "epsilon": epsilon,
     }
+    if policy_lag:
+        run_identity["policy_lag"] = policy_lag
+    # Earlier checkpoints were all trained on B200 and have no hardware field.
+    if trainer_gpu != "B200":
+        run_identity["trainer_gpu"] = trainer_gpu
     if output.exists():
         result = json.loads((output / "swarm_update.json").read_text())
         if result["identity"] != run_identity:
@@ -141,11 +160,11 @@ def run(source, batch, output, learning_rate, epsilon):
             model=model, optimizer=optimizer, lr_scheduler=None, parallelism_config=config, has_ep_layers=False,
             fsdp_wrapped=True, tp_rank=0, super_load_optimizer_and_scheduler=lambda _: None,
         ))
-        if (source / "swarm_update.json").is_file():
+        if source_record.is_file():
             store.load(str(source))
             if not optimizer.state:
                 raise RuntimeError("the previous round must restore its optimizer state")
-        metrics = _step(model, optimizer, teams, rank, device, epsilon)
+        metrics = _step(model, optimizer, teams, rank, device, epsilon, policy_lag)
         staging_name = [str(output.with_name(f".{output.name}-{uuid4().hex}")) if rank == 0 else None]
         dist.broadcast_object_list(staging_name, src=0)
         staging = Path(staging_name[0])
@@ -160,7 +179,11 @@ def run(source, batch, output, learning_rate, epsilon):
         store.save(str(staging))
         if rank == 0:
             AutoProcessor.from_pretrained(source, local_files_only=True).save_pretrained(staging)
-            result = {"status": "updated", "identity": run_identity, "checkpoint": output.name, **metrics}
+            result = {
+                "status": "updated", "identity": run_identity, "checkpoint": output.name,
+                "behavior_revision": manifest["revision"], "policy_lag": policy_lag, "trainer_gpu": trainer_gpu,
+                **metrics,
+            }
             (staging / "swarm_update.json").write_text(json.dumps(result, allow_nan=False))
             staging.rename(output)
             subprocess.run(["sync", str(output.parent)], check=True)
@@ -176,10 +199,15 @@ def main():
         parser.add_argument(f"--{field}", type=Path, required=True)
     parser.add_argument("--learning-rate", type=float, default=1e-6)
     parser.add_argument("--epsilon", type=float, default=0.2)
+    parser.add_argument("--policy-lag", type=int, choices=(0, 1), default=0)
+    parser.add_argument("--trainer-gpu", choices=("B200", "H200"), default="B200")
     args = parser.parse_args()
     if not math.isfinite(args.learning_rate) or args.learning_rate <= 0 or not 0 < args.epsilon < 1:
         parser.error("learning rate must be positive and epsilon must be between zero and one")
-    run(args.source, args.batch, args.output, args.learning_rate, args.epsilon)
+    run(
+        args.source, args.batch, args.output, args.learning_rate, args.epsilon,
+        policy_lag=args.policy_lag, trainer_gpu=args.trainer_gpu,
+    )
 
 
 if __name__ == "__main__":
