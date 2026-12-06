@@ -52,7 +52,8 @@ def rollouts(folder, data, preflight, calibration, checkpoint, revision, problem
 
 def _train(source, folder, target, world_size):
     sandbox = modal.Sandbox.create(
-        "sleep", "infinity", app=app, image=image, gpu=f"B200:{world_size}", cpu=8, memory=98304,
+        # Four optimizer shards occupy about 104 GiB on the host before Halo applies the state.
+        "sleep", "infinity", app=app, image=image, gpu=f"B200:{world_size}", cpu=8, memory=192 * 1024,
         timeout=2400, volumes={"/mnt/halo": volume},
     )
     try:
@@ -73,7 +74,10 @@ def _train(source, folder, target, world_size):
             _, sentinel, payload = line.partition("SWARM_TRAIN_RESULT ")
             if sentinel:
                 result = json.loads(payload)
-        if process.wait() or result is None:
+        status = process.wait()
+        if status:
+            raise RuntimeError(f"the trainer stopped with exit status {status}")
+        if result is None:
             raise RuntimeError("the trainer did not report its update result")
         return result
     finally:

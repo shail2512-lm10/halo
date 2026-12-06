@@ -1,4 +1,5 @@
 import json
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -106,6 +107,21 @@ def test_smoke_budget_limits_only_the_reviewer():
     _bounded_generate(generate, 1500, [], 2048, 0)
     _bounded_generate(generate, 1500, [], 4096, 1)
     assert budgets == [2048, 1500]
+
+
+def test_trainer_reports_worker_exit_code_and_releases_sandbox(tmp_path, monkeypatch):
+    terminated = []
+    process = SimpleNamespace(stdout=StringIO(""), wait=lambda: 137)
+    sandbox = SimpleNamespace(
+        exec=lambda *args, **kwargs: process,
+        terminate=lambda *, wait: terminated.append(wait),
+    )
+    monkeypatch.setattr(swarm_training_modal.modal.Sandbox, "create", lambda *args, **kwargs: sandbox)
+
+    with pytest.raises(RuntimeError, match="exit status 137"):
+        swarm_training_modal._train(tmp_path, tmp_path, tmp_path, world_size=4)
+
+    assert terminated == [True]
 
 
 @pytest.mark.parametrize("start_checkpoint", ["", "swarm-train-source-1"])
