@@ -28,7 +28,7 @@ BASE_PATH = Path("/mnt/halo/hf/hub") / ("models--" + BASE.replace("/", "--")) / 
 
 
 @app.function(image=image, volumes={"/mnt/halo": volume}, timeout=3000, max_containers=1)
-def rollouts(folder, data, preflight, calibration, checkpoint, revision, problem_ids, seed):
+def rollouts(folder, data, preflight, calibration, checkpoint, revision, problem_ids, seed, reviewer_tokens):
     from competition.swarm_training_rollout import collect_round  # noqa: PLC0415 - remote-only Halo dependency.
 
     volume.reload()
@@ -42,6 +42,7 @@ def rollouts(folder, data, preflight, calibration, checkpoint, revision, problem
         return collect_round(
             folder, data=Path(data), preflight=Path(preflight), frozen=frozen,
             checkpoint=checkpoint, revision=revision, problem_ids=problem_ids, seed=seed,
+            reviewer_tokens=reviewer_tokens,
         )
     finally:
         volume.commit()
@@ -84,6 +85,7 @@ def main(
     calibration_file: str,
     steps: int = 2,
     seed: int = 42,
+    reviewer_tokens: int = 4096,
     rollouts_only: bool = False,
     data: str = str(SWARM / "data-pilot-screen"),
     preflight: str = str(SWARM / "reference-pilot-screen/preflight.json"),
@@ -92,8 +94,8 @@ def main(
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", run_id) or not 1 <= steps <= 2:
         raise ValueError("use a simple private run ID and one or two smoke updates")
     problem_ids = [key.strip() for key in problems.split(",")]
-    if len(problem_ids) != 4:
-        raise ValueError("the smoke uses four reference-verified training problems")
+    if not 1 <= len(problem_ids) <= 4 or not 1 <= reviewer_tokens <= 4096:
+        raise ValueError("provide one to four training problems and a reviewer cap up to 4096 tokens")
     key = os.environ.get("WHITECIRCLE_API_KEY")
     if not key:
         raise ValueError("load WHITECIRCLE_API_KEY from your ignored .env into the calling environment")
@@ -106,6 +108,7 @@ def main(
         ids = problem_ids if step < steps else problem_ids[:1]
         metrics = collect.remote(
             str(folder), data, preflight, frozen, checkpoint, revision, ids, seed + step * len(problem_ids) * 4,
+            reviewer_tokens,
         )
         logger.info("Rollout round %s completed. %s", step, json.dumps(metrics))
         if rollouts_only or step == steps:

@@ -77,7 +77,7 @@ vLLM logged a port-inspection error during shutdown after the checks passed. The
 
 ## Team GRPO on Modal
 
-The training entry point reads four reference-checked training problems and collects four teams per problem. It trains on the exact sampled token IDs, using one advantage for all three roles on a team. It divides each team's loss by that team's sampled token count and averages over teams. A batch with only tied groups stops before an optimizer step.
+The training entry point reads one to four reference-checked training problems and collects four teams per problem. It trains on the exact sampled token IDs, using one advantage for all three roles on a team. It divides each team's loss by that team's sampled token count and averages over teams. A batch with only tied groups stops before an optimizer step.
 
 Deploy the private rollout app and export `WHITECIRCLE_API_KEY` from the existing ignored `.env`. Use a unique run ID and pass the same arguments to resume. The launcher reads `data-pilot-screen` and its matching reference report by default.
 
@@ -90,6 +90,8 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_training_moda
 ```
 
 The trainer uses four B200s with FSDP2. The two replicas each use two B200s. The trainer publishes weights and optimizer state in `halo-runs` before a new pair of replicas checks the new checkpoint and samples from it. A completed round records its sampled tokens, integrity verdicts and update metrics under `/swarm/training/<run-id>/`.
+
+On December 6, the first batch scored 16 teams over 118,562 sampled tokens. All four teams passed the authored shipment task and all teams failed each of the three contest tasks. The zero mixed groups stopped the run before allocating trainer GPUs. The smaller optimizer smoke uses the shipment task and a 2,275-token reviewer budget. The four successful reviewers in the first batch had used between 1,956 and 2,385 tokens. [First Modal run](https://modal.com/apps/shail251298/main/ap-7XVqyFJRYTKtbArYcPbNBk)
 
 ## Evaluation routes
 

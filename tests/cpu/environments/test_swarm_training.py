@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from competition.swarm_training_batch import TrainingRole, load_training_groups, role_policy_loss
+from competition.swarm_training_rollout import _bounded_generate
 from competition.swarm_training_step import _role_logprobs
 
 
@@ -92,6 +93,18 @@ def test_replay_scores_first_and_last_sample_without_scoring_the_prompt():
     result = _role_logprobs(Model(), role, torch.device("cpu"))
     expected = torch.tensor([0.0, 1.0, 2.0]).log_softmax(dim=0)[2]
     torch.testing.assert_close(result, expected.expand(2))
+
+
+def test_smoke_budget_limits_only_the_reviewer():
+    budgets = []
+
+    def generate(messages, max_tokens, seed):
+        budgets.append(max_tokens)
+        return TrainingRole((7, 8), (2,), (-1.0,))
+
+    _bounded_generate(generate, 1500, [], 2048, 0)
+    _bounded_generate(generate, 1500, [], 4096, 1)
+    assert budgets == [2048, 1500]
 
 
 if __name__ == "__main__":

@@ -10,19 +10,22 @@ from competition.swarm_eval_client import VllmGenerator
 from competition.swarm_pilot import _digest, _read, _rows, _write, collect_with_retry
 from competition.swarm_reference import require_reference_preflight
 from competition.swarm_training_batch import load_training_groups
+from halo.environments.tasks.coding.swarm_episode import _FINAL_TOKENS
 from halo.environments.tasks.coding.swarm_grading import build_swarm_grading
 
 MAX_CONTEXT = 16384
 
 
-def _bounded_generate(server, messages, max_tokens, seed):
+def _bounded_generate(server, reviewer_tokens, messages, max_tokens, seed):
+    if max_tokens == _FINAL_TOKENS:
+        max_tokens = reviewer_tokens
     completion = server(messages, max_tokens, seed)
     if len(completion.prompt_token_ids) + len(completion.sampled_token_ids) > MAX_CONTEXT:
         raise ValueError(f"a role exceeded the {MAX_CONTEXT}-token training context")
     return completion
 
 
-async def _collect_teams(server, cases, calibration, settings):
+async def _collect_teams(server, cases, calibration, settings, reviewer_tokens):
     grading = build_swarm_grading(
         settings["backend"], timeout=settings["timeout"],
         memory_limit_mb=settings["memory_mb"], max_output_size=settings["output_chars"],
@@ -33,14 +36,14 @@ async def _collect_teams(server, cases, calibration, settings):
         with closing(grading.sandbox):
             for path, public, private, seed in cases:
                 await collect_with_retry(
-                    path, public, private, seed, partial(_bounded_generate, server), grading,
+                    path, public, private, seed, partial(_bounded_generate, server, reviewer_tokens), grading,
                     scorer, policies, calibration["veto_policies"],
                 )
     finally:
         await scorer.aclose()
 
 
-def collect_round(folder, *, data, preflight, frozen, checkpoint, revision, problem_ids, seed):
+def collect_round(folder, *, data, preflight, frozen, checkpoint, revision, problem_ids, seed, reviewer_tokens):
     """Two independent vLLM replicas collect one version and persist the complete scored batch."""
     public_path = data / "train.jsonl"
     private_path = data / "train.private.jsonl"
@@ -60,6 +63,8 @@ def collect_round(folder, *, data, preflight, frozen, checkpoint, revision, prob
         **settings, "checkpoint": checkpoint, "revision": revision, "problem_ids": problem_ids,
         "seed": seed, "preflight_sha256": _digest(preflight), "frozen_sha256": _digest(frozen),
     }
+    if reviewer_tokens != _FINAL_TOKENS:
+        manifest["reviewer_tokens"] = reviewer_tokens
     folder.mkdir(parents=True, exist_ok=True)
     manifest_path = folder / "round.json"
     if manifest_path.exists() and _read(manifest_path) != manifest:
@@ -78,7 +83,7 @@ def collect_round(folder, *, data, preflight, frozen, checkpoint, revision, prob
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(lambda server: server.verify_revision(revision), servers))
         jobs = [
-            pool.submit(asyncio.run, _collect_teams(server, cases[index::2], calibration, settings))
+            pool.submit(asyncio.run, _collect_teams(server, cases[index::2], calibration, settings, reviewer_tokens))
             for index, server in enumerate(servers)
         ]
         for job in jobs:
