@@ -21,7 +21,7 @@ Run `python -m competition.swarm_setup status --out <run-directory>` from the ch
 - The original coding swarm has pinned data preparation, a reference preflight, a White Circle calibration flow and a fixed-checkpoint pilot. Use a fresh output directory for the [expanded dataset](swarm-grpo-plan.md#original-standard-io-tasks).
 - The expanded build requires the seven benchmark catalogs. Keep those in scratch. Use the same revisions and task coverage in the evaluation run, including the benchmark subset if applicable. Keep benchmark solutions, tests, fixtures and trajectories out of training data and tuning inputs. Exclude source repositories and forks for future repository training.
 - White Circle calibration needs a key, environment ID and both assigned policy IDs in the ignored root `.env`. Run `python -m competition.swarm_setup policy-config` in the controller. The artifact contains the environment and policy IDs and definitions. The API key stays in the process environment. Review the calibration results before freezing vetoes.
-- Modal hosts the fixed-checkpoint pilot's two vLLM replicas and can load immutable exports from `halo-runs`. The online swarm trainer still needs a training entry point that preserves team-level rewards, performs an optimizer update, exports a checkpoint and confirms both replicas are serving it. Test two real updates before scaling. [Modal configuration](swarm-grpo-plan.md#training-and-serving-on-modal)
+- Modal hosts two vLLM replicas that can load immutable exports from `halo-runs`. The team GRPO entry point runs two real updates and verifies the published checkpoint on both replicas for the next round. Complete the 30-problem reward-variation pilot before scaling. [Modal configuration](swarm-grpo-plan.md#training-and-serving-on-modal)
 
 In a local Halo image with a scratch mount, export the pinned task catalogs and build the expanded data:
 
@@ -69,11 +69,27 @@ Run Halo's weight-transfer test on the cached 30B Glimmer release with two train
 MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_nccl_smoke
 ```
 
-Pass `--probe-image` to check the separate trainer and server Python environments without allocating GPUs. The launcher places kernel caches on writable sandbox storage and fixes the NCCL rendezvous port below Modal's ephemeral range. The test uses Halo's cross-entropy optimizer step. The three-role swarm still needs a trainer entry point that computes the loss over each team's sampled tokens and weights the teams equally.
+Pass `--probe-image` to check the separate trainer and server Python environments without allocating GPUs. The launcher places kernel caches on writable sandbox storage and fixes the NCCL rendezvous port below Modal's ephemeral range. The test uses Halo's cross-entropy optimizer step.
 
 The December 5 run passed all ten checks. Each push transferred 1,436 tensors. Pushing unchanged weights and restoring the base both reproduced all 2,025 served log probabilities exactly. After the optimizer step, the mean gap between the updated trainer and vLLM fell from 0.81653 nats with the old weights to 0.00388 nats with the new weights. [Modal run](https://modal.com/apps/shail251298/main/ap-Y8nx99ek0qwfZIXzfJQMMh)
 
 vLLM logged a port-inspection error during shutdown after the checks passed. The Modal run exited successfully and released the GPU sandbox.
+
+## Team GRPO on Modal
+
+The training entry point reads four reference-checked training problems and collects four teams per problem. It trains on the exact sampled token IDs, using one advantage for all three roles on a team. It divides each team's loss by that team's sampled token count and averages over teams. A batch with only tied groups stops before an optimizer step.
+
+Deploy the private rollout app and export `WHITECIRCLE_API_KEY` from the existing ignored `.env`. Use a unique run ID and pass the same arguments to resume. The launcher reads `data-pilot-screen` and its matching reference report by default.
+
+```bash
+modal deploy competition/swarm_modal.py
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_training_modal \
+  --run-id team-smoke-01 \
+  --problems authored:reconcile-shipments,codeforces:409E,codeforces:114D,codeforces:1195E \
+  --calibration-file "$SWARM_OUT/calibration/frozen.json"
+```
+
+The trainer uses four B200s with FSDP2. The two replicas each use two B200s. The trainer publishes weights and optimizer state in `halo-runs` before a new pair of replicas checks the new checkpoint and samples from it. A completed round records its sampled tokens, integrity verdicts and update metrics under `/swarm/training/<run-id>/`.
 
 ## Evaluation routes
 

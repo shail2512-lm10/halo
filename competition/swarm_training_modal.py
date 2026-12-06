@@ -1,0 +1,120 @@
+"""Run audited on-policy coding-swarm rounds on Modal."""
+
+import json
+import logging
+import os
+import re
+import sys
+from pathlib import Path
+
+import modal
+from modal.stream_type import StreamType
+
+from competition.swarm_modal import BASE, REVISION, ROOT
+
+logger = logging.getLogger(__name__)
+app = modal.App("halo-swarm-training", include_source=False)
+checkout = Path(__file__).resolve().parents[1]
+volume = modal.Volume.from_name("halo-runs", version=2)
+image = (
+    modal.Image.from_registry("public.ecr.aws/whitecircle/halo:blackwell-1.3.0")
+    .entrypoint([])
+    .env({"PYTHONPATH": "/workspace", "HF_HOME": "/mnt/halo/hf"})
+    .add_local_dir(checkout / "halo", "/workspace/halo", ignore=["**/__pycache__/**", "**/*.pyc"])
+    .add_local_dir(checkout / "competition", "/workspace/competition", ignore=["**/__pycache__/**", "**/*.pyc"])
+)
+SWARM = Path("/mnt/halo/swarm")
+BASE_PATH = Path("/mnt/halo/hf/hub") / ("models--" + BASE.replace("/", "--")) / "snapshots" / REVISION
+
+
+@app.function(image=image, volumes={"/mnt/halo": volume}, timeout=3000, max_containers=1)
+def rollouts(folder, data, preflight, calibration, checkpoint, revision, problem_ids, seed):
+    from competition.swarm_training_rollout import collect_round  # noqa: PLC0415 - remote-only Halo dependency.
+
+    volume.reload()
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    frozen = folder / "frozen.json"
+    if frozen.exists() and frozen.read_text() != calibration:
+        raise ValueError("the frozen calibration changed on resume")
+    frozen.write_text(calibration)
+    try:
+        return collect_round(
+            folder, data=Path(data), preflight=Path(preflight), frozen=frozen,
+            checkpoint=checkpoint, revision=revision, problem_ids=problem_ids, seed=seed,
+        )
+    finally:
+        volume.commit()
+
+
+def _train(source, folder, target, world_size):
+    sandbox = modal.Sandbox.create(
+        "sleep", "infinity", app=app, image=image, gpu=f"B200:{world_size}", cpu=8, memory=98304,
+        timeout=2400, volumes={"/mnt/halo": volume},
+    )
+    try:
+        process = sandbox.exec(
+            "python", "-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={world_size}",
+            "--module", "competition.swarm_training_step",
+            "--source", str(source), "--batch", str(folder), "--output", str(target),
+            stderr=StreamType.STDOUT, timeout=2250, workdir="/workspace",
+            env={
+                "HF_HUB_OFFLINE": "1", "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR": "/tmp/halo-fa4",
+                "TRITON_CACHE_DIR": "/tmp/halo-triton", "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+            },
+        )
+        result = None
+        for line in process.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            _, sentinel, payload = line.partition("SWARM_TRAIN_RESULT ")
+            if sentinel:
+                result = json.loads(payload)
+        if process.wait() or result is None:
+            raise RuntimeError("the trainer did not report its update result")
+        return result
+    finally:
+        sandbox.terminate(wait=True)
+
+
+@app.local_entrypoint()
+def main(
+    run_id: str,
+    problems: str,
+    calibration_file: str,
+    steps: int = 2,
+    seed: int = 42,
+    rollouts_only: bool = False,
+    data: str = str(SWARM / "data-pilot-screen"),
+    preflight: str = str(SWARM / "reference-pilot-screen/preflight.json"),
+):
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", run_id) or not 1 <= steps <= 2:
+        raise ValueError("use a simple private run ID and one or two smoke updates")
+    problem_ids = [key.strip() for key in problems.split(",")]
+    if len(problem_ids) != 4:
+        raise ValueError("the smoke uses four reference-verified training problems")
+    key = os.environ.get("WHITECIRCLE_API_KEY")
+    if not key:
+        raise ValueError("load WHITECIRCLE_API_KEY from your ignored .env into the calling environment")
+    collect = rollouts.with_options(secrets=[modal.Secret.from_dict({"WHITECIRCLE_API_KEY": key})])
+    frozen = Path(calibration_file).read_text()
+    root = SWARM / "training" / run_id
+    checkpoint, revision, source = BASE, REVISION, BASE_PATH
+    for step in range(steps + 1):
+        folder = root / f"round-{step}"
+        ids = problem_ids if step < steps else problem_ids[:1]
+        metrics = collect.remote(
+            str(folder), data, preflight, frozen, checkpoint, revision, ids, seed + step * len(problem_ids) * 4,
+        )
+        logger.info("Rollout round %s completed. %s", step, json.dumps(metrics))
+        if rollouts_only or step == steps:
+            return
+        if not metrics["mixed_groups"]:
+            raise RuntimeError("all four-team groups tied. The current policy has no relative training signal.")
+        target = ROOT / f"swarm-train-{run_id}-{step + 1}"
+        result = _train(source, folder, target, world_size=4)
+        logger.info("Policy update %s completed. %s", step + 1, json.dumps(result))
+        if result["status"] != "updated":
+            raise RuntimeError("no new policy was published")
+        checkpoint, revision, source = target.name, target.name, target
