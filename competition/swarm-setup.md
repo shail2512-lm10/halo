@@ -49,6 +49,18 @@ On December 5, both replicas served the pinned Glimmer base. Replica 0 completed
 
 The workspace smoke fixtures use a separate Halo environment. Run `python -m competition.swarm_workspace build-data --output-dir "$SWARM_OUT/workspace-data"` to write a training and a development row. To register the environment in Halo, use `torchrun --module competition.swarm_workspace train <config.yaml>` with `environment_type: swarm_workspace`, `context_fields: [workspace_task_id]`, and the generated training JSONL. The config needs an isolated sandbox and a Halo-compatible native rollout and weight-sync server. The current Modal RPC gateway serves evaluation requests.
 
+## Online checkpoint handoff smoke
+
+The Modal smoke uses a small, randomly initialized Glimmer model with the released tokenizer. Each round samples four one-token answers from the current checkpoint, requires mixed outcomes, and uses Halo's group advantages and the sampled behavior log probabilities for an optimizer step on the language-model head. The trainer publishes an immutable checkpoint to the Volume. Two independent vLLM starts must load that directory, agree on the probe distribution and increase the rewarded action's log probability before the next round.
+
+```bash
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run competition/swarm_online_smoke.py::main
+```
+
+Run it from the same Modal profile as `halo-runs` and `huggingface-secret`. It uses one B200 at a time. The trainer and vLLM run in separate Modal Sandboxes, each of which shuts down before the next starts. Inside each rollout Sandbox, the vLLM processes start sequentially. The production 30B multi-role GRPO trainer, concurrent replicas, and native NCCL synchronization require their own tests.
+
+The December 5 run passed both handoffs. The rewarded answer's probability rose from 50.18% to 52.02% after the first update and to 54.14% after the second. Both vLLM starts agreed at each checkpoint. The trainer's second step loaded the same weight digest that the first step published. [Modal run](https://modal.com/apps/shail251298/main/ap-9W9tyOGcALBiO3cmtbYldq)
+
 ## Evaluation routes
 
 Freeze one task revision, one harness version, one tool configuration and one budget per suite before comparing the base and trained checkpoints. Use a development run to debug the harness. Record the exact task IDs, judge settings, metrics, latency and cost. A subset score needs its task coverage reported alongside it.
