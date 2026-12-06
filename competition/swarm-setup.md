@@ -113,7 +113,7 @@ The restart used the first checkpoint, a 2,800-token reviewer budget and two ori
 
 The second trainer's first attempt exited after loading the first update's model. Its four optimizer shards total about 104 GiB and are read on the host before Halo applies the state. The first resume requested 96 GiB of host RAM. The workspace spend limit delayed the next attempt. With 192 GiB reserved, Halo restored the optimizer shards and published `swarm-train-team-resume-smoke-1`. The gradient norm was 2.140625 before clipping and the mean sampled log probability gap was 0.01282 nats. The command below reuses the two recorded batches. [Completed update](https://modal.com/apps/shail251298/main/ap-NVHIQdXoJxTqVpsbmLH3D7)
 
-The compact deployment also loaded the second checkpoint on one H100 and captured all 128 sampled token IDs and log probabilities for a live request. [Compact checkpoint check](https://modal.com/apps/shail251298/main/ap-5AvOqPDD6hAq5FRAUTqgkp)
+Both B200 replicas loaded the second checkpoint and finished the four-team handoff check with 16,750 sampled tokens. The compact deployment also loaded the second checkpoint on one H100 and captured all 128 sampled token IDs and log probabilities for a live request. [Two-replica handoff](https://modal.com/apps/shail251298/main/ap-NVHIQdXoJxTqVpsbmLH3D7), [Compact checkpoint check](https://modal.com/apps/shail251298/main/ap-5AvOqPDD6hAq5FRAUTqgkp)
 
 ```bash
 MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_training_modal \
