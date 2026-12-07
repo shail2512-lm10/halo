@@ -15,6 +15,7 @@ BASE = "meta-models/Muse-Glimmer-30B"
 REVISION = "1297fd7dfeac4598948a5d15886968435c81c2b7"
 TEMPLATE = "jinja-templates/muse-glimmer/muse-glimmer-reasoning-effort.jinja"
 ROOT = Path("/mnt/halo/swarm/checkpoints")
+NATIVE_RUNS = ROOT.parent / "training-native"
 VLLM_PYTHONPATH = "/opt/vllm_patches:/opt/nccl_compat"
 MODAL_SDK_PATH = "/opt/swarm-modal-sdk"
 app = modal.App("halo-swarm-vllm")
@@ -35,6 +36,22 @@ image = (
     })
     .add_local_file(Path(__file__).resolve().parents[1] / TEMPLATE, "/" + TEMPLATE)
 )
+
+
+def resolve_swarm_checkpoint(name):
+    """Resolve a published native checkpoint alias or an immutable swarm export."""
+    if match := re.fullmatch(r"swarm-native-([A-Za-z0-9_-]{1,50})-step-([1-9][0-9]*)", name):
+        run_id, step = match.groups()
+        model = NATIVE_RUNS / run_id / "checkpoints" / f"checkpoint-{step}"
+        if not (model / "trainer_state.json").is_file():
+            raise ValueError(f"Native checkpoint is incomplete at {model}")
+    elif re.fullmatch(r"swarm-[A-Za-z0-9_-]+", name):
+        model = ROOT / name
+    else:
+        raise ValueError(f"Unknown swarm checkpoint {name!r}")
+    if not (model / "config.json").is_file():
+        raise ValueError(f"Missing exported model at {model}")
+    return model
 
 
 @app.cls(
@@ -60,12 +77,8 @@ class SwarmEngine:
         revision_args = []
         if model == BASE:
             revision_args = ["--revision", REVISION]
-        elif re.fullmatch(r"swarm-[A-Za-z0-9_-]+", model):
-            model = str(ROOT / model)
-            if not Path(model, "config.json").is_file():
-                raise ValueError(f"Missing exported model at {model}")
         else:
-            raise ValueError(f"Unknown swarm checkpoint {model!r}")
+            model = str(resolve_swarm_checkpoint(model))
         serving_args = ["--tensor-parallel-size", "2"]
         if self.compact:
             serving_args = [
@@ -96,7 +109,7 @@ class SwarmEngine:
             config = json.load(response)["vllm_config"]["model_config"]
         if self.checkpoint == BASE and config["model"] == BASE:
             return config["revision"]
-        if self.checkpoint != BASE and config["model"] == str(ROOT / self.checkpoint):
+        if self.checkpoint != BASE and config["model"] == str(resolve_swarm_checkpoint(self.checkpoint)):
             return self.checkpoint
         raise RuntimeError(f"Replica loaded an unexpected model: {config['model']}")
 

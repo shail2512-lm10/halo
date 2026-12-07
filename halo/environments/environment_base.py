@@ -179,6 +179,10 @@ class EnvironmentBase(ToolCallAccountingMixin, TurnRecoveryMixin, EffortProfiles
         """Passed to the rollout engine as ``tools=``; overridden by the tool-use envs."""
         return None
 
+    def rollout_turn_token_limit(self, trajectory: Trajectory) -> int | None:
+        """Optionally lower the next turn's generation cap based on episode state."""
+        return None
+
     @final
     async def discover_tools_schema(self) -> list[dict[str, Any]]:
         """On an unused environment, return a nonempty snapshot of its dynamic tools and release discovery resources."""

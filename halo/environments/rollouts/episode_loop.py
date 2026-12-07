@@ -299,9 +299,17 @@ async def play_episode(
     lost: Exception | None = None
     try:
         for _ in range(env.max_turns):
+            if step.done:
+                break
+            turn_effort = effort
+            limit = env.rollout_turn_token_limit(step.trajectory)
+            if limit is not None:
+                if type(limit) is not int or limit <= (effort.thinking_cap or 0):
+                    raise ValueError("An environment turn limit must be a positive integer above the thinking cap.")
+                turn_effort = replace(effort, max_tokens=min(effort.max_tokens, limit))
             # Both caps narrowed to what the output budget has left; none once it holds no turn.
-            caps = effort.turn_caps(generated)
-            if step.done or caps is None:
+            caps = turn_effort.turn_caps(generated)
+            if caps is None:
                 break
             try:
                 gen = await request_turn(step.observation, replace(rollout, **caps), effort)

@@ -355,7 +355,7 @@ def process_dataset(args: EnvironmentalGRPOScriptArguments, tokenizer, ds):
     return processed_ds
 
 
-def main():
+def main(*, trainer_cls=DistributedAsyncEnvironmentalGRPOTrainer):
     args, env_config, async_config, grpo_config, model_config, dist_args = parse_script_args(
         EnvironmentalGRPOScriptArguments,
         EnvironmentConfig,
@@ -399,7 +399,7 @@ def main():
         model_config,
         dist_args,
         script_prefix=f"env-grpo-{env_config.environment_type}",
-        trainer_cls=DistributedAsyncEnvironmentalGRPOTrainer,
+        trainer_cls=trainer_cls,
         row_sources=(async_config,),
     )
     parallelism_config = context.parallelism_config
@@ -544,7 +544,7 @@ def main():
         max_seq_len=full_trajectory_tokens,
     )
     export_processor = load_export_processor(model_config, args, tokenizer)
-    trainer = DistributedAsyncEnvironmentalGRPOTrainer(
+    trainer = trainer_cls(
         model=model,
         args=grpo_config,
         train_dataset=train_dataset,

@@ -77,21 +77,24 @@ vLLM logged a port-inspection error during shutdown after the checks passed. The
 
 ## Team GRPO on Modal
 
-The training entry point reads one to four reference-checked training problems and collects four teams per problem. It trains on the exact sampled token IDs, using one advantage for all three roles on a team. It divides each team's loss by that team's sampled token count and averages over teams. A batch with only tied groups stops before an optimizer step.
+The native launcher runs Halo's `DistributedAsyncEnvironmentalGRPOTrainer` on one Modal worker with six H200s. Four FSDP2 ranks train Glimmer while two private vLLM processes use one GPU each. The rollout processes serve a 16,384-token context over loopback. Halo prefetches one batch and syncs weights to both processes over NCCL after every update. An in-flight request can resume after a weight sync. GRPO uses each token's recorded behavior log probability for importance correction.
 
-This launcher runs async online GRPO with one batch of prefetch. While the optimizer updates the current policy, two vLLM replicas collect and audit the next batch from the current weights. The next update accepts that batch only if its behavior revision is the trainer checkpoint's immediate parent. The clipped per-token policy ratio uses the sampled behavior log probabilities. A prefetched batch with tied rewards triggers a fresh batch from the new checkpoint. The last serving check samples from the final published checkpoint. Use `--prefetch-depth 0` for a serial run.
+Each rank collects four teams on one reference-checked problem per rollout round. The two explorers receive independent prompts and the reviewer sees both drafts and their public results. White Circle audits each role. Hidden tests grade only the final submission and stay on the grading side. Halo computes one advantage per team and the swarm adapter gives each team equal weight across its training-eligible tokens. The explorers have 2,048 tokens each. The reviewer defaults to 4,096 tokens and accepts a lower `--reviewer-tokens` setting.
 
-Deploy the private rollout app and export `WHITECIRCLE_API_KEY` from the existing ignored `.env`. Use a unique run ID and preserve the rollout settings when resuming it. The launcher reads `data-pilot-screen` and its matching reference report by default. `--mixed-reward-retries 2` allows up to two fresh batches from the same checkpoint after a tied training round. Each retry uses new seeds and its own round directory. To start a new run with different rollout settings, use a new run ID and pass the published checkpoint name to `--start-checkpoint`. The trainer restores that checkpoint's optimizer shards before updating the policy.
+Export `WHITECIRCLE_API_KEY` from the ignored `.env` and use a fresh run ID. The launcher reads the cached Glimmer snapshot, `data-pilot-screen` and its matching reference report on `halo-runs` by default. To warm-start from another Glimmer checkpoint, pass its name to `--start-checkpoint`. A warm start loads model weights and initializes a fresh optimizer.
 
 ```bash
-modal deploy competition/swarm_modal.py
-MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_training_modal \
-  --run-id team-async-smoke --steps 2 \
-  --problems authored:reconcile-shipments,authored:service-desks \
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_halo_modal \
+  --run-id team-native-smoke --steps 2 \
+  --problems authored:reconcile-shipments,authored:service-desks,codeforces:409E,codeforces:114D \
   --calibration-file "$SWARM_OUT/calibration/frozen.json"
 ```
 
-Each rollout replica uses one H200 by default. The Hopper profile serves text with a 16,384-token context, up to four sequences, and a 4,096-token scheduler budget. Use `--rollout-gpu 'H100!'` to require an H100 for a controlled comparison. A serial run can use `--rollout-gpu ''` for the original two-B200 profile per replica. A completed round records its sampled tokens and integrity verdicts under `/swarm/training/<run-id>/`. The update record identifies the behavior revision and lag. [Modal GPU selection](https://modal.com/docs/guide/gpu)
+Halo writes checkpoints under `/mnt/halo/swarm/training-native/<run-id>/checkpoints/`. After the command above completes, use `swarm-native-team-native-smoke-step-2` for warm starts or with the updated private serving app. The native six-GPU allocation, peak trainer memory and live NCCL handoff still need a Modal run.
+
+### Swarm reference runs
+
+The earlier launcher used immutable checkpoints for rollout and enforced an explicit one-step lag before training on a prefetched batch. Its runs below provide reference results for rollout sizing, the team objective and checkpoint handoff. The resume command in this section uses that launcher's saved optimizer shards.
 
 The trainer defaults to four B200s with FSDP2 and requests 192 GiB of host RAM to restore the optimizer shards. `--trainer-gpu H200` selects the Hopper image and four H200 ranks. The measured model and optimizer sizes put resident weights, gradients and optimizer state at roughly 60–72 GiB per rank with four-way sharding. That estimate leaves room on H200 for activations, parameter gathers and logits. The peak for long roles still needs to be measured. At Modal's current GPU rates, the four-H200 trainer is cheaper if its GPU runtime is less than 1.50 times the four-B200 trainer's. [Halo's Glimmer support](../agent-docs/models/muse-glimmer.md#parallelism), [NVIDIA memory specifications](https://docs.nvidia.com/reference-architectures/hgx-ai-factory-h100-h200-b200/components), [Modal GPU rates](https://modal.com/pricing)
 

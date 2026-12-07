@@ -1,0 +1,117 @@
+import json
+import subprocess
+
+import pytest
+import yaml
+
+from competition import swarm_halo_config, swarm_modal
+from competition import swarm_halo_modal as launcher
+from halo.configs.parser import HaloArgumentParser
+from scripts.training.grpo import environmental
+
+
+def test_native_training_uses_two_disjoint_replicas_and_releases_them_on_failure(monkeypatch, tmp_path):
+    model = tmp_path / "model"
+    config = tmp_path / "train.yaml"
+    started = []
+    stopped = []
+    probes = []
+
+    def popen(args, **kwargs):
+        process = object()
+        started.append((args, kwargs, process))
+        return process
+
+    def wait_for_training(trainer, servers):
+        assert trainer is started[2][2]
+        assert servers == [item[2] for item in started[:2]]
+        raise subprocess.CalledProcessError(1, started[2][0])
+
+    monkeypatch.setenv("WHITECIRCLE_API_KEY", "local-test")
+    monkeypatch.setattr(launcher.subprocess, "Popen", popen)
+    monkeypatch.setattr(launcher, "_stop_process", stopped.append)
+    monkeypatch.setattr(launcher, "_wait_for_rollout_servers", lambda servers: probes.extend(servers))
+    monkeypatch.setattr(launcher, "_wait_for_training", wait_for_training)
+    monkeypatch.setattr(launcher, "_prepare_server_python", lambda: None)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        launcher._run_native_processes(model, config)
+
+    for index, (args, kwargs, process) in enumerate(started[:2]):
+        assert args[args.index("--served-model-name") + 1] == str(model)
+        assert args[args.index("--port") + 1] == str(8000 + index)
+        assert args[args.index("--weight-transfer-config") + 1] == '{"backend":"nccl"}'
+        assert kwargs["env"]["CUDA_VISIBLE_DEVICES"] == str(4 + index)
+        assert "WHITECIRCLE_API_KEY" not in kwargs["env"]
+        assert probes[index][1] is process
+
+    train_args, train_kwargs, _ = started[2]
+    assert train_args[-2:] == ["competition.swarm_halo_train", str(config)]
+    assert train_kwargs["env"]["CUDA_VISIBLE_DEVICES"] == "0,1,2,3"
+    assert train_kwargs["env"]["WHITECIRCLE_API_KEY"] == "local-test"
+    assert stopped == [item[2] for item in reversed(started)]
+
+
+def test_native_config_loads_through_halo_and_keeps_private_tests_out_of_the_dataset(monkeypatch, tmp_path):
+    data = tmp_path / "data"
+    model = tmp_path / "model"
+    data.mkdir()
+    model.mkdir()
+    (model / "config.json").write_text("{}")
+    ids = [f"original-{index}" for index in range(4)]
+    public, private = data / "train.jsonl", data / "train.private.jsonl"
+    public.write_text("".join(json.dumps({
+        "problem_id": problem, "statement": "Echo the integer.", "public_tests": [{"input": "1", "output": "1"}],
+    }) + "\n" for problem in ids))
+    private.write_text("".join(json.dumps({
+        "problem_id": problem, "private_tests": [{"input": "99", "output": "99"}],
+    }) + "\n" for problem in ids))
+    frozen = tmp_path / "calibration.json"
+    frozen.write_text("{}")
+    preflight = tmp_path / "preflight.json"
+    preflight.write_text(json.dumps({"passed": ids, "failed": [], "settings": {
+        "backend": "modal", "timeout": 5.0, "memory_mb": 1024, "output_chars": 65536,
+        "public_sha256": swarm_halo_config._digest(public), "private_sha256": swarm_halo_config._digest(private),
+    }}))
+    monkeypatch.setattr(swarm_halo_config, "require_frozen_calibration", lambda _: {})
+    config = tmp_path / "run" / "native.yaml"
+    options = {
+        "data": data, "preflight": preflight, "calibration": frozen, "output": config.parent, "model": model, "problems": ids,
+        "reviewer_tokens": 2800,
+    }
+    assert swarm_halo_config.prepare_native_config(config, **options) == config
+    settings = yaml.safe_load(config.read_text())
+    assert all("99" not in row for row in (config.parent / "inputs/train.jsonl").read_text().splitlines())
+    assert settings["num_generations"] == 4
+    assert settings["enable_prefetch"] is True
+    assert settings["train_on_sampled_tokens"] is True
+    assert settings["rollout_max_episode_tokens"] == 8192
+    assert settings["environment_kwargs"]["reviewer_tokens"] == 2800
+    parser = HaloArgumentParser((
+        environmental.EnvironmentalGRPOScriptArguments, environmental.EnvironmentConfig, environmental.AsyncRolloutConfig,
+        environmental.GRPOConfig, environmental.ModelArguments, environmental.ParallelismArguments,
+    ))
+    cpu_config = tmp_path / "cpu.yaml"
+    cpu_config.write_text(yaml.safe_dump({**settings, "bf16": False, "use_cpu": True}))
+    _, _, rollout, grpo, _, _ = parser.parse_yaml_file(str(cpu_config))
+    assert rollout.prefetch_depth == 1 and grpo.loss_type == "dapo"
+    with pytest.raises(ValueError, match="matching reference preflight"):
+        swarm_halo_config.prepare_native_config(config, **{**options, "problems": [*ids[:3], "heldout"]})
+    with pytest.raises(ValueError, match="reviewer budget"):
+        swarm_halo_config.prepare_native_config(config, **{**options, "reviewer_tokens": 4097})
+
+
+def test_only_complete_native_checkpoints_can_be_served_or_warm_started(monkeypatch, tmp_path):
+    monkeypatch.setattr(swarm_modal, "NATIVE_RUNS", tmp_path)
+    model = tmp_path / "native-run" / "checkpoints" / "checkpoint-2"
+    model.mkdir(parents=True)
+    (model / "config.json").write_text("{}")
+    alias = "swarm-native-native-run-step-2"
+    with pytest.raises(ValueError, match="checkpoint is incomplete"):
+        swarm_modal.resolve_swarm_checkpoint(alias)
+    (model / "trainer_state.json").write_text("{}")
+    assert swarm_modal.resolve_swarm_checkpoint(alias) == model
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

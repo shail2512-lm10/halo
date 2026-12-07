@@ -44,6 +44,7 @@ Rules that bite:
     - A native-protocol environment with no tools sends the `TOOLLESS_*` nudges, which ask for the final answer. A subclass with its own wording declares those too.
 - An environment that needs more of a `rollout_thinking: false` run than the base checks extends `reject_settings_without_thinking` ([Thinking off](../reasoning.md#thinking-off)).
 - For I/O-bound steps, subclass `AsyncEnvironmentBase` and override `_reset_single_async` / `_step_single_async`; free per-episode resources in `_release_episode`, which `cleanup` calls after every episode, error and timeout paths included.
+- Override `rollout_turn_token_limit(trajectory)` when the next turn needs a tighter generation cap, for example when roles have different budgets. Return a positive integer above the configured thinking cap, or `None` to use the rollout config. The driver also applies the remaining episode budget.
 - Extend `verify_backend` to probe your own backend, and call `super()`, so a bad URL fails the launch instead of every episode.
 
 ## Register it

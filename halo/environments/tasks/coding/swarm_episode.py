@@ -56,20 +56,22 @@ def extract_program(answer: str) -> str:
     return match[1].rstrip("\r\n")
 
 
-def _messages(statement: str, workflow: str, history: list[RoleTurn], final: bool) -> list[dict[str, str]]:
+def coding_role_messages(
+    statement: str, workflow: str, drafts: list[tuple[str, str | None]], final: bool,
+) -> list[dict[str, str]]:
     if workflow == "swarm" and final:
         instruction = (
             "Review the two independently written drafts and consider an edge case before choosing a final solution."
         )
     elif final:
         instruction = "Use your earlier attempts and the public results to write your final solution."
-    elif history:
+    elif drafts:
         instruction = "Revise your earlier draft using its public example results."
     else:
         instruction = "Solve the problem and write a first draft."
     prompt = statement
-    for index, draft in enumerate(history, start=1):
-        prompt += f"\n\nDraft {index}:\n{draft.completion.text}\n\nPublic example results:\n{draft.public_result}"
+    for index, (answer, public_result) in enumerate(drafts, start=1):
+        prompt += f"\n\nDraft {index}:\n{answer}\n\nPublic example results:\n{public_result}"
     return [{"role": "system", "content": f"{instruction} {_ANSWER_FORMAT}"}, {"role": "user", "content": prompt}]
 
 
@@ -94,7 +96,9 @@ def run_episode(
         history = list(turns) if workflow == "solo" or final else []
         if workflow == "swarm" and final:
             rng.shuffle(history)
-        messages = _messages(statement, workflow, history, final)
+        messages = coding_role_messages(
+            statement, workflow, [(draft.completion.text, draft.public_result) for draft in history], final,
+        )
         completion = generate(messages, limit, call_seed)
         if completion.finish_reason not in ("stop", "length"):
             raise RuntimeError(f"generation ended with {completion.finish_reason!r}")
