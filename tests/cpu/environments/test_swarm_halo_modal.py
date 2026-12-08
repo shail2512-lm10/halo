@@ -1,3 +1,4 @@
+import asyncio
 import json
 import subprocess
 import time
@@ -6,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from competition import swarm_halo_config, swarm_modal
+from competition import swarm_halo_config, swarm_mixed_pilot, swarm_modal
 from competition import swarm_halo_modal as launcher
 from halo.configs.parser import HaloArgumentParser
 from scripts.training.grpo import environmental
@@ -159,6 +160,35 @@ def test_native_smoke_restores_on_the_same_deadline(monkeypatch, tmp_path):
     assert first["deadline"] == restored["deadline"]
     assert 0 < first["deadline"] - time.monotonic() <= 900
     assert checked == ["swarm-native-smoke-step-1", "swarm-native-smoke-step-2"]
+
+
+def test_recovered_pilot_charges_prior_time_to_both_deadlines(monkeypatch, tmp_path):
+    (tmp_path / "started_at").write_text("100")
+    (tmp_path / "recovery.json").write_text(json.dumps({"started_at": 20000, "charged_seconds": 3240}))
+    monkeypatch.setattr(launcher.time, "time", lambda: 20100)
+    assert launcher._preflight_remaining(tmp_path, 4500) == 1160
+    assert launcher._preflight_remaining(tmp_path, 5400) == 2060
+
+
+async def test_recovered_pilot_resumes_two_groups_without_replaying_completed_tasks(monkeypatch, tmp_path):
+    problems = ["a", "b", "c"]
+    manifest = {"selection": problems}
+    saved = {"problem_id": "b", "teams": [1, 1, 1, 1]}
+    (tmp_path / "run.json").write_text(json.dumps(manifest))
+    (tmp_path / "groups.json").write_text(json.dumps([saved]))
+    concurrent = asyncio.Barrier(8)
+
+    async def play(_, session, server, row, team):
+        assert row["problem_id"] != "b"
+        await asyncio.wait_for(concurrent.wait(), timeout=1)
+        return team % 2, None, None
+
+    monkeypatch.setattr(swarm_mixed_pilot, "_play", play)
+    rows = {problem: {"problem_id": problem, "family": "repository"} for problem in problems}
+    results = await swarm_mixed_pilot._collect_groups(None, None, (0, 1), rows, problems, tmp_path, manifest, parallel=2)
+    assert [group["problem_id"] for group in results] == problems
+    assert results[1] == saved
+    assert results[0]["parallel_group_limit"] == results[2]["parallel_group_limit"] == 2
 
 
 if __name__ == "__main__":

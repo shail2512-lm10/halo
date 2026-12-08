@@ -169,6 +169,14 @@ def _complete_steps(directory):
     return sorted(steps)
 
 
+def _preflight_remaining(pilot, budget):
+    recovery = pilot / "recovery.json"
+    if recovery.exists():
+        state = json.loads(recovery.read_text())
+        return state["started_at"] + budget - state["charged_seconds"] - time.time()
+    return float((pilot / "started_at").read_text()) + budget - time.time()
+
+
 def _separate_global_tool_groups(output):
     """Archive the global tool run and retain the workspace groups from its identical prompts."""
     archive = output / "with-global-tools"
@@ -237,8 +245,8 @@ def train(
         deadline = _launch_deadline(output, smoke_seconds)
         _record_input(output / "preflight-run-id", preflight_run_id)
         if preflight_run_id:
-            started = NATIVE_RUNS / preflight_run_id / "pilot" / "started_at"
-            remaining = float(started.read_text()) + PREFLIGHT_SECONDS - time.time()
+            pilot_path = NATIVE_RUNS / preflight_run_id / "pilot"
+            remaining = _preflight_remaining(pilot_path, PREFLIGHT_SECONDS)
             if remaining <= 0:
                 raise TimeoutError("the six-family GPU preflight has exhausted its 90 minutes")
             deadline = min(deadline, time.monotonic() + remaining)
@@ -314,7 +322,10 @@ def main(
     image=image, gpu=GPU_REQUEST, cpu=16, memory=32 * 1024, timeout=PREFLIGHT_SECONDS,
     max_containers=1, volumes={"/mnt/halo": volume},
 )
-def pilot(run_id, calibration, data, preflight, seconds, retest_family="", retest_index=0, repair_tool_scope=False):
+def pilot(
+    run_id, calibration, data, preflight, seconds, retest_family="", retest_index=0, repair_tool_scope=False,
+    charged_seconds=0,
+):
     from competition.swarm_halo_config import _record_input  # noqa: PLC0415 - native Halo image dependency.
     from competition.swarm_pilot import _rows  # noqa: PLC0415 - native Halo image dependency.
     from competition.swarm_prompt_cache import prepare_prompt_cache  # noqa: PLC0415 - native Halo image dependency.
@@ -323,7 +334,21 @@ def pilot(run_id, calibration, data, preflight, seconds, retest_family="", retes
     output = NATIVE_RUNS / run_id / "pilot"
     output.mkdir(parents=True, exist_ok=True)
     _record_input(output / "budget-seconds", str(seconds))
-    deadline = _launch_deadline(output, seconds)
+    if charged_seconds:
+        recovery = output / "recovery.json"
+        if not (output / "groups.json").is_file() or not (output / "started_at").is_file():
+            raise ValueError("recovery requires the completed groups and clock of an interrupted pilot")
+        if not recovery.exists():
+            _record_input(recovery, json.dumps({"charged_seconds": charged_seconds, "started_at": time.time()}) + "\n")
+        elif json.loads(recovery.read_text())["charged_seconds"] != charged_seconds:
+            raise ValueError("keep the original recovery charge")
+    if (output / "recovery.json").exists():
+        remaining = _preflight_remaining(output, seconds)
+        if remaining <= 0:
+            raise TimeoutError("the recovered pilot has exhausted its original GPU budget")
+        deadline = time.monotonic() + remaining
+    else:
+        deadline = _launch_deadline(output, seconds)
     volume.commit()
     frozen = output / "calibration.json"
     cache_file = output / "prompt-cache.json"
@@ -356,8 +381,10 @@ def pilot(run_id, calibration, data, preflight, seconds, retest_family="", retes
         ])
     else:
         pilot_args.extend(["--out", str(output)])
-        if repair_tool_scope:
+        if repair_tool_scope or charged_seconds:
             pilot_args.append("--retest-deficits")
+        if charged_seconds:
+            pilot_args.extend(["--parallel-groups", "2"])
     try:
         _run_native_processes(base_model, config=None, deadline=deadline, pilot_args=pilot_args)
     finally:
@@ -369,7 +396,7 @@ def run_pilot(
     run_id: str, calibration_file: str, seconds: int = 5400, data: str = str(scratch / "data-mixed"),
     preflight: str = str(scratch / "reference-mixed/preflight.json"),
     retest_family: str = "", retest_index: int = 0,
-    repair_tool_scope: bool = False,
+    repair_tool_scope: bool = False, charged_seconds: int = 0,
 ):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", run_id) or not 1 <= seconds <= PREFLIGHT_SECONDS:
         raise ValueError("provide a private run ID and a GPU preflight budget up to 90 minutes")
@@ -377,10 +404,13 @@ def run_pilot(
         raise ValueError("a base pilot retest needs one family and a retest index from 1 to 3")
     if repair_tool_scope and retest_family:
         raise ValueError("repair the base pilot tool scope before retesting a family")
+    if not 0 <= charged_seconds < seconds or (charged_seconds and (repair_tool_scope or retest_family)):
+        raise ValueError("recovery needs the prior GPU seconds charged against the original pilot budget")
     key = os.environ.get("WHITECIRCLE_API_KEY")
     if not key:
         raise ValueError("load WHITECIRCLE_API_KEY from the ignored .env into the caller")
     runner = pilot.with_options(secrets=[modal.Secret.from_dict({"WHITECIRCLE_API_KEY": key})])
     runner.remote(
         run_id, Path(calibration_file).read_text(), data, preflight, seconds, retest_family, retest_index, repair_tool_scope,
+        charged_seconds,
     )

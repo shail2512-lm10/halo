@@ -31,6 +31,8 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_halo_modal::r
 
 The pilot writes `pilot/groups.json` under `/swarm/training-native/<run-id>` on the volume. Every family needs at least two valid mixed-reward groups. Use `--retest-family` and `--retest-index` for further groups under the same pilot cutoff. The first launch advertised workspace tools on standard-I/O tasks. Running the same pilot with `--repair-tool-scope` archives that attempt under `with-global-tools`, keeps its workspace results, and repeats the affected tasks. It also retests families that fall short on the same allocation.
 
+If an allocation exits and the pilot clock expires while it is off, use `--charged-seconds` with the elapsed time from all earlier attempts. The pilot records that charge once and the linked smoke uses the same clock. A recovery collects up to two groups concurrently across the existing two replicas and records the concurrency with each group. Completed groups remain in the report.
+
 Pass the pilot run ID with `--preflight-run-id` to keep the native checkpoint smoke under the same 90-minute deadline. Pass at least four verified problem IDs from pilot groups with mixed rewards, including tool tasks. Use `--verify-resume` to take the first update, force a sync to both replicas, then restart the trainer from the saved checkpoint on the same allocation and under the same deadline. Use the measured preflight duration and step overhead to freeze the full run.
 
 ```bash
@@ -80,4 +82,28 @@ python -m competition.swarm_external_eval wildclawbench \
 
 Once the smoke tests pass, use `--run` with an endpoints file containing both arms and a fresh output directory.
 
+Run each remaining suite at its manifest revision on the evaluation host. Select the exact task IDs from the manifest before generating predictions. Keep each arm's artifacts in a separate directory.
+
+| Suite | Official entry point | Artifact for import |
+|---|---|---|
+| SWE-bench Verified | `swebench.harness.run_evaluation` with the selected instance IDs and generated patch file. [Harness](https://github.com/SWE-bench/SWE-bench/blob/02e7a74ffd0b707aab73d203fe87bdc7c76afc8e/docs/reference/harness.md) | `results.json` |
+| SWE-bench Pro | Harbor with the locked agent and patch replay on a fresh verifier for the selected V2 tasks. [Protocol](https://github.com/scaleapi/SWE-bench_Pro-os/blob/66f92766bba642462d4bbe5479e83f91f9211862/v2/README.md) | Patch-replay job directory |
+| Terminal-Bench 2.1 | Harbor with the pinned local task tree and one `--include-task-name` per selected task. [Harbor instructions](https://github.com/harbor-framework/terminal-bench-docs/blob/main/content/docs/run-terminal-bench-2-1.mdx) | Harbor job directory |
+| SciCode | The official Inspect task with `--sample-id` and `--log-format json`. Run generated code in an isolated evaluation worker. [Harness](https://github.com/scicode-bench/SciCode/tree/e3158ea011d4235245a547460d3688d7ccbf9900/eval/inspect_ai) | Inspect JSON log |
+| LiveCodeBench Pro | The official C++ extraction and LightCPVerifier judge on the selected problems. [Harness](https://github.com/GavinZhengOI/LiveCodeBench-Pro/tree/d614eef4f95b3654bf0758c64e1194b2575850b8) | `benchmark_result.json` |
+
+```bash
+python -m competition.swarm_supplemental_import "$SUITE" "$ARM" \
+  --manifest competition/swarm_eval_subsets.json --harness "$HARNESS_CHECKOUT" \
+  --input "$OFFICIAL_RESULT" --output "$EVAL_SCRATCH/$SUITE-$ARM.jsonl"
+```
+
 The main comparison has 2,100 episodes. A planning estimate of 5,000 sampled tokens per episode at the previously measured H200 rate of $23.38 per million tokens gives about $246 for generation. The 8,192-token episode cap gives about $402 at the same rate. These estimates exclude startup, idle GPU time, CPU grading and the seven supplemental suites. Price the supplemental jobs after checking harness runtimes and judge access. [H200 rollout measurements](swarm-setup.md#swarm-reference-runs)
+
+Run the primary command for each checkpoint and workflow at all three seeds. Supply the base snapshot hash for the base arm and the verified native checkpoint alias for the trained arm. Use one private H200 replica and a separate output directory per arm, workflow and seed.
+
+```bash
+python -m competition.swarm_eval --manifest competition/swarm_data_evaluation.json \
+  --checkpoint "$CHECKPOINT" --revision "$REVISION" --endpoint modal://0 --rollout-gpu H200 \
+  --gpu-count 1 --backend modal --workflow "$WORKFLOW" --seed "$SEED" --output-dir "$EVAL_RUN"
+```

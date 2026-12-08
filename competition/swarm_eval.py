@@ -206,6 +206,10 @@ def evaluate(args, spec):
         "public_output_chars": args.public_output_chars,
         "manifest": manifest,
     }
+    if args.revision:
+        config["revision"] = args.revision
+    if args.rollout_gpu:
+        config["rollout_gpu"] = args.rollout_gpu
     # flock covers concurrent invocations. Persist a committed generation before private grading so an
     # infrastructure retry cannot generate a second candidate for the same condition.
     with (root / ".lock").open("a") as lock:
@@ -217,7 +221,9 @@ def evaluate(args, spec):
         source = scorer_source()
         prelude = function_prelude(source)
         verify_grader(spec, source, args.timeout, prelude)
-        generate = VllmGenerator(args.endpoint, args.checkpoint)
+        generate = VllmGenerator(args.endpoint, args.checkpoint, rollout_gpu=args.rollout_gpu)
+        if args.revision:
+            generate.verify_revision(args.revision)
         records = []
         for row in read_rows(manifest):
             key = evaluation_key(row)
@@ -280,12 +286,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--checkpoint", required=True, help="Model name of the running vLLM server")
+    parser.add_argument("--revision", help="Expected immutable model revision or native checkpoint alias")
     parser.add_argument("--backend", choices=("bubblewrap", "modal"), default="bubblewrap")
     parser.add_argument("--endpoint", default="http://localhost:8000/v1")
     parser.add_argument("--workflow", choices=WORKFLOWS, required=True)
     parser.add_argument("--seed", type=int, choices=SEEDS, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--gpu-count", type=int, required=True, help="Number of GPUs dedicated to serving this run")
+    parser.add_argument("--rollout-gpu", choices=("H100", "H200", "B200"), help="GPU for one compact private Modal replica")
     parser.add_argument("--timeout", type=int, default=6)
     parser.add_argument("--public-timeout", type=float, default=5.0)
     parser.add_argument("--public-output-chars", type=int, default=65536)
@@ -293,6 +301,8 @@ def main():
     args = parser.parse_args()
     if min(args.timeout, args.memory_mb, args.gpu_count) <= 0:
         parser.error("timeout, memory, and serving GPU count must be positive")
+    if args.rollout_gpu and (not args.endpoint.startswith("modal://") or args.gpu_count != 1):
+        parser.error("--rollout-gpu requires a Modal replica endpoint and --gpu-count 1")
     spec = build_swarm_grading(
         args.backend,
         modal_image=scorer_image() if args.backend == "modal" else None,

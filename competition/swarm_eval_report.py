@@ -99,15 +99,20 @@ def main():
     problems = frozen_problems(manifest)
     rows = []
     limits = None
+    revisions = {}
     for run in args.runs:
         result = json.loads((run / "results.json").read_text())
         if result["manifest"] != manifest:
             raise ValueError(f"{run} used a different frozen problem manifest")
         config = result["config"]
-        run_limits = {k: config[k] for k in ("backend", "timeout", "public_timeout", "public_output_chars", "memory_mb")}
+        run_limits = {k: config[k] for k in ("backend", "timeout", "public_timeout", "public_output_chars", "memory_mb", "gpu_count")}
+        run_limits["rollout_gpu"] = config.get("rollout_gpu")
         if limits is not None and run_limits != limits:
             raise ValueError(f"{run} used different scoring limits")
         limits = run_limits
+        checkpoint, revision = config["checkpoint"], config.get("revision")
+        if revisions.setdefault(checkpoint, revision) != revision:
+            raise ValueError(f"{run} used a different revision of {checkpoint}")
         rows.extend(result["verdicts"])
     output = paired_report(rows, problems, args.base, args.trained)
     json.dump(output, sys.stdout, indent=2, allow_nan=False)
