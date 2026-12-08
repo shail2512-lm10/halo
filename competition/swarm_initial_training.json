@@ -1,0 +1,47 @@
+{
+  "block": [
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "terminal",
+    "scientific"
+  ],
+  "blocks": 1,
+  "extra_families": [
+    "terminal",
+    "scientific"
+  ],
+  "optimizer_steps": 5,
+  "priority_problems": [
+    "authored:delivery-cents",
+    "authored:archive-prefix-batch",
+    "authored:batch-component-numbers",
+    "authored:cart-order-backwards",
+    "authored:checkout-word-span",
+    "authored:aperture-fog-exposure",
+    "authored:boiling-curve-crossing",
+    "authored:market-stamp-change",
+    "authored:order-fulfillment-state-machine",
+    "authored:inventory-sync-conflict-resolution",
+    "authored:csv-filter-and-rank",
+    "authored:json-reconcile-payments",
+    "authored:support-credit-window",
+    "authored:exhibit-label-dispatch"
+  ],
+  "run_seconds": 10800
+}

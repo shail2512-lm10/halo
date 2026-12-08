@@ -84,6 +84,31 @@ def freeze_mixture(pilot, *, preflight_seconds, optimizer_seconds_per_step=0):
     }
 
 
+def initial_training_mixture(extra_families, priority_problems, *, run_seconds):
+    """Prepare one training block when a separate pilot is unavailable."""
+    if type(run_seconds) is not int or not EXPORT_SECONDS < run_seconds <= TOTAL_SECONDS:
+        raise ValueError("set a run budget above the export reserve and within the 12-hour limit")
+    extra = list(extra_families)
+    if len(extra) != 2 or len(set(extra)) != 2 or not set(extra) <= set(FAMILIES):
+        raise ValueError("the first block requires two distinct additional families")
+    block = list(FAMILIES) * 3 + extra
+    return {
+        "extra_families": extra, "block": block, "blocks": 1, "optimizer_steps": len(block) // GROUPS_PER_STEP,
+        "priority_problems": list(priority_problems), "run_seconds": run_seconds,
+    }
+
+
+def training_seconds(mixture):
+    if "run_seconds" in mixture:
+        expected = initial_training_mixture(
+            mixture["extra_families"], mixture["priority_problems"], run_seconds=mixture["run_seconds"],
+        )
+        if mixture != expected:
+            raise ValueError("the initial training mixture must contain exactly one block")
+        return mixture["run_seconds"] - EXPORT_SECONDS
+    return TOTAL_SECONDS - EXPORT_SECONDS - mixture["preflight_seconds"]
+
+
 def schedule_problems(mixture, task_families):
     """Map the frozen family block to verified task IDs in deterministic rotation."""
     extra, block, blocks = (mixture[key] for key in ("extra_families", "block", "blocks"))
@@ -102,6 +127,15 @@ def schedule_problems(mixture, task_families):
         pools[family].append(problem)
     if set(pools) != set(FAMILIES) or any(len(pool) != TRAINING_TASKS for pool in pools.values()):
         raise ValueError("the mixture requires exactly 24 reference-verified training tasks per family")
+    priority = mixture.get("priority_problems", [])
+    if len(set(priority)) != len(priority) or not set(priority) <= task_families.keys():
+        raise ValueError("priority problems must be distinct members of the verified training set")
+    priority_by_family = defaultdict(list)
+    for problem in priority:
+        priority_by_family[task_families[problem]].append(problem)
+    priority_set = set(priority)
+    for family, problems in priority_by_family.items():
+        pools[family] = problems + [problem for problem in pools[family] if problem not in priority_set]
     authored = [problem for problem in pools["contest"] if problem.startswith("authored:")]
     codeforces = [problem for problem in pools["contest"] if problem.startswith("codeforces:")]
     if len(authored) == len(codeforces) == TRAINING_TASKS // 2:

@@ -191,5 +191,27 @@ async def test_recovered_pilot_resumes_two_groups_without_replaying_completed_ta
     assert results[0]["parallel_group_limit"] == results[2]["parallel_group_limit"] == 2
 
 
+async def test_automatic_retests_give_each_deficient_family_a_turn(monkeypatch, tmp_path):
+    deficits = {"repository": 1, "contest": 1, "service": 0}
+    initial = [
+        {"family": family, "teams": [0, 1, 0, 1]}
+        for family in swarm_mixed_pilot.FAMILIES for _ in range(deficits.get(family, 2))
+    ]
+    tasks = {
+        f"{family}-{index}": {"problem_id": f"{family}-{index}", "family": family}
+        for family in deficits for index in range(3)
+    }
+    observed = []
+
+    async def play(_, session, server, row, team):
+        if team == 0:
+            observed.append(row["problem_id"])
+        return (0 if row["family"] == "repository" else team % 2), None, None
+
+    monkeypatch.setattr(swarm_mixed_pilot, "_play", play)
+    await swarm_mixed_pilot._retest_deficits(None, None, (0, 1), tasks, tasks.keys(), tmp_path, {}, initial)
+    assert observed == ["service-0", "repository-0", "contest-0", "service-1", "repository-1", "repository-2"]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

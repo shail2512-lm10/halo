@@ -6,7 +6,15 @@ from collections import Counter
 
 import pytest
 
-from competition.swarm_mixture import FAMILIES, freeze_mixture, main, schedule_problems, select_checkpoint
+from competition.swarm_mixture import (
+    FAMILIES,
+    freeze_mixture,
+    initial_training_mixture,
+    main,
+    schedule_problems,
+    select_checkpoint,
+    training_seconds,
+)
 
 
 def _pilot():
@@ -96,6 +104,23 @@ def test_contest_sources_both_appear_in_the_first_mixture_block():
     pool.update({f"{source}:{index:02d}": "contest" for source in ("authored", "codeforces") for index in range(12)})
     contest = [problem for problem in schedule_problems(mixture, pool)[:20] if pool[problem] == "contest"]
     assert contest[:3] == ["authored:00", "codeforces:00", "authored:01"]
+
+
+def test_initial_training_covers_one_block_and_reserves_export_time():
+    mixture = initial_training_mixture(("terminal", "scientific"), ["service-23"], run_seconds=10800)
+    pool = {f"{family}-{index:02d}": family for family in FAMILIES for index in range(24)}
+    schedule = schedule_problems(mixture, pool)
+    assert len(schedule) == len(set(schedule)) == 20
+    assert [pool[problem] for problem in schedule] == mixture["block"]
+    assert next(problem for problem in schedule if pool[problem] == "service") == "service-23"
+    assert mixture["optimizer_steps"] == 5
+    assert training_seconds(mixture) == 9000
+    with pytest.raises(ValueError, match="exactly one block"):
+        training_seconds({**mixture, "blocks": 2})
+    with pytest.raises(ValueError, match="verified training set"):
+        schedule_problems({**mixture, "priority_problems": ["heldout"]}, pool)
+    with pytest.raises(ValueError, match="export reserve"):
+        initial_training_mixture(("terminal", "scientific"), [], run_seconds=1800)
 
 
 if __name__ == "__main__":

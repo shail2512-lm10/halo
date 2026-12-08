@@ -10,9 +10,21 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
+from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from competition.swarm_wildclaw import (
+    JUDGE_KEYS,
+    JUDGE_PROVIDERS,
+    JUDGE_URLS,
+    SEARCH_PROVIDERS,
+    Judge,
+    adapt_runner,
+    open_relay,
+)
 
 logger = logging.getLogger(__name__)
 GAIA2 = ("meta-agents-research-environments/gaia2", "78ea3bdbdeec2bdcd6afa5420915d8a22f23ed99")
@@ -25,8 +37,6 @@ BASE_REVISION = "1297fd7dfeac4598948a5d15886968435c81c2b7"
 WILDCLAW_IMAGE = "wildclawbench-ubuntu:v1.3"
 GLIMMER_CONTEXT = 16_384
 GAIA_TIMEOUT = 300
-WILDCLAW_JUDGE = "openai/gpt-5.4"
-GAIA_JUDGE = "meta-llama/Meta-Llama-3.3-70B-Instruct"
 GAIA_CATEGORIES = ("adaptability", "ambiguity", "execution", "search", "time")
 
 
@@ -156,6 +166,24 @@ def verify_endpoint(endpoint, streaming):
     return url, model, revision
 
 
+def require_gaia_judge(provider, model, url):
+    """Return the named judge and its approved HTTPS endpoint."""
+    if provider not in JUDGE_PROVIDERS:
+        raise ValueError("Choose baseten or nebius for the Gaia2 judge")
+    if not model:
+        raise ValueError("Supply the exact hosted model ID for the Gaia2 judge")
+    return asdict(Judge(provider, (url or JUDGE_URLS[provider]).rstrip("/"), model))
+
+
+def gaia_judge_env(judge):
+    credential = JUDGE_KEYS[judge["provider"]]
+    token = os.environ.get(credential)
+    if not token:
+        raise ValueError(f"Set {credential} for the Gaia2 judge on the evaluation host")
+    # ARE's local LiteLLM route accepts separate provider prefixes for candidate and judge.
+    return {"OPENAI_API_KEY": "local-eval", "HOSTED_VLLM_API_KEY": token}
+
+
 def probe_gaia(endpoint):
     url, model, _ = verify_endpoint(endpoint, streaming=False)
     opener = build_opener(_NoRedirect())
@@ -227,10 +255,17 @@ def stage_wildclaw(task_ids, screened, harness, runtime):
         content = (harness / task_path).read_bytes()
         verify_fixture(task, content, screened[task])
         suffix = task.removeprefix(f"{category}_")
-        if not (workspace / category / suffix).is_dir():
+        source = workspace / category / suffix
+        destination = runtime / "workspace" / category / suffix
+        if screened[task].get("empty_workspace") is True:
+            if source.exists():
+                raise ValueError(f"The pinned official workspace for {task} was reviewed as empty")
+            destination.mkdir(parents=True)
+        elif source.is_dir():
+            # Hub cache symlinks point outside the workspace paths mounted in Docker.
+            shutil.copytree(source, destination)
+        else:
             raise ValueError(f"Install the pinned official WildClawBench workspace for {task}")
-        # Hub cache symlinks point outside the workspace paths mounted in Docker.
-        shutil.copytree(workspace / category / suffix, runtime / "workspace" / category / suffix)
         staged = runtime / task_path
         staged.parent.mkdir(parents=True, exist_ok=True)
         staged.write_bytes(content)
@@ -297,24 +332,26 @@ def run_evaluation(args, task_ids, screened, endpoints, metadata):
     output = scratch / "fixtures"
     output.mkdir()
     if suite == "gaia2":
-        if not os.environ.get("HF_INFERENCE_TOKEN"):
-            raise ValueError("Set HF_INFERENCE_TOKEN for the Gaia2 judge on the evaluation host")
-        env["HF_INFERENCE_TOKEN"] = os.environ["HF_INFERENCE_TOKEN"]
-        env["OPENAI_API_KEY"] = "local-eval"
+        judge = metadata["judge"]
+        env.update(gaia_judge_env(judge))
         tasks = stage_gaia(task_ids, screened, output)
     else:
-        for name in ("OPENROUTER_API_KEY", "BRAVE_API_KEY"):
+        judge = Judge(**metadata["judge"])
+        search_provider = metadata["search_provider"]
+        judge_key_name = JUDGE_KEYS[judge.provider]
+        search_key_name = f"{search_provider.upper()}_API_KEY"
+        for name in (judge_key_name, search_key_name):
             if not os.environ.get(name):
                 raise ValueError(f"Set a scoped {name} for the WildClawBench evaluation host")
-            env[name] = os.environ[name]
         image = subprocess.check_output(
             ["docker", "image", "inspect", "--format", "{{.Id}}", WILDCLAW_IMAGE], text=True,
         ).strip()
         if image != metadata["image_id"]:
             raise ValueError("Loaded the wrong OpenClaw image")
-        env.update({"DOCKER_IMAGE": image, "PYTHON_DOTENV_DISABLED": "1", "JUDGE_MODEL": WILDCLAW_JUDGE})
+        env.update({"DOCKER_IMAGE": image, "PYTHON_DOTENV_DISABLED": "1"})
         runtime = scratch / "openclaw-runtime"
         tasks = stage_wildclaw(task_ids, screened, harness, runtime)
+        adapt_runner(runtime)
         harness = runtime
 
     (scratch / "run.json").write_text(json.dumps(metadata, indent=2) + "\n")
@@ -338,7 +375,8 @@ def run_evaluation(args, task_ids, screened, endpoints, metadata):
                 cmd = ["uv", "run", "--locked", "--project", str(harness), "are-benchmark", "run",
                        "--dataset", str(fixture), "--hf-config", ".", "--provider", "local", "--endpoint", url,
                        "--model", f"openai/{model}", "--agent", "default",
-                       "--judge_provider", "huggingface", "--judge_model", GAIA_JUDGE,
+                       "--judge_provider", "local", "--judge_model", f"hosted_vllm/{judge['model']}",
+                       "--judge_endpoint", judge["url"],
                        "--num_runs", "1", "--max_concurrent_scenarios", "1", "--scenario_timeout", str(GAIA_TIMEOUT),
                        "--output_dir", str(task_output)]
             else:
@@ -349,8 +387,18 @@ def run_evaluation(args, task_ids, screened, endpoints, metadata):
             started = time.monotonic()
             score, error = None, None
             try:
-                with (task_output / "harness.log").open("wb") as log:
-                    subprocess.run(cmd, cwd=harness, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+                relay = (
+                    open_relay(
+                        args.wildclaw_relay_bind, args.wildclaw_relay_host, judge, os.environ[judge_key_name],
+                        search_provider, os.environ[search_key_name],
+                    )
+                    if suite == "wildclawbench"
+                    else nullcontext({})
+                )
+                with relay as relay_env, (task_output / "harness.log").open("wb") as log:
+                    subprocess.run(
+                        cmd, cwd=harness, env={**env, **relay_env}, stdout=log, stderr=subprocess.STDOUT, check=True,
+                    )
                 score = validate_score(suite, task_id, task_output, smoke=bool(args.smoke_task))
             except (subprocess.CalledProcessError, ValueError, KeyError, OSError) as exc:
                 if args.smoke_task:
@@ -380,6 +428,15 @@ def main():
     parser.add_argument("--harness", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="New directory on evaluation scratch space")
     parser.add_argument("--image-id", help="Docker image ID loaded from the pinned official OpenClaw tarball")
+    parser.add_argument("--wildclaw-judge-provider", choices=JUDGE_PROVIDERS)
+    parser.add_argument("--wildclaw-judge-model")
+    parser.add_argument("--wildclaw-judge-url", help="Optional HTTPS /v1 override for the chosen judge provider")
+    parser.add_argument("--wildclaw-search-provider", choices=SEARCH_PROVIDERS)
+    parser.add_argument("--wildclaw-relay-host", default="host.docker.internal", help="Hostname or IP seen in Docker")
+    parser.add_argument("--wildclaw-relay-bind", default="127.0.0.1", help="Local interface for the task relay")
+    parser.add_argument("--gaia-judge-provider", choices=JUDGE_PROVIDERS)
+    parser.add_argument("--gaia-judge-model", help="Exact model ID served by the Gaia2 judge provider")
+    parser.add_argument("--gaia-judge-url", help="Override the Gaia2 judge provider's default OpenAI /v1 URL")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--run", action="store_true", help="Run the paid pair after local validation")
     mode.add_argument("--smoke-task", help="Run just this frozen, reviewed task against the base checkpoint")
@@ -407,10 +464,23 @@ def main():
         parser.error("WildClawBench requires the loaded OpenClaw Docker image ID")
     metadata = {"suite": args.suite, **frozen, "screened": screened, "endpoints": endpoints}
     if args.suite == "wildclawbench":
+        if not (args.wildclaw_judge_provider and args.wildclaw_judge_model and args.wildclaw_search_provider):
+            parser.error("WildClawBench requires a judge provider and model and a search provider")
+        judge = Judge(
+            args.wildclaw_judge_provider,
+            (args.wildclaw_judge_url or JUDGE_URLS[args.wildclaw_judge_provider]).rstrip("/"),
+            args.wildclaw_judge_model,
+        )
         metadata.update({"image_id": args.image_id, "workspace_source": WILDCLAW_DATA,
-                         "judge": WILDCLAW_JUDGE, "context_window": GLIMMER_CONTEXT})
+                         "judge": asdict(judge),
+                         "search_provider": args.wildclaw_search_provider, "search_tool": "halo-web-search",
+                         "context_window": GLIMMER_CONTEXT})
     else:
-        metadata.update({"split": "validation", "judge": GAIA_JUDGE, "scenario_timeout": GAIA_TIMEOUT})
+        try:
+            judge = require_gaia_judge(args.gaia_judge_provider, args.gaia_judge_model, args.gaia_judge_url)
+        except ValueError as exc:
+            parser.error(str(exc))
+        metadata.update({"split": "validation", "judge": judge, "scenario_timeout": GAIA_TIMEOUT})
     if args.smoke_task:
         if args.smoke_task not in task_ids:
             parser.error("A smoke task must be in the frozen reviewed subset")

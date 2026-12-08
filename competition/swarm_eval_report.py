@@ -107,6 +107,7 @@ def main():
         config = result["config"]
         run_limits = {k: config[k] for k in ("backend", "timeout", "public_timeout", "public_output_chars", "memory_mb", "gpu_count")}
         run_limits["rollout_gpu"] = config.get("rollout_gpu")
+        run_limits["workers"] = config.get("workers", 1)
         if limits is not None and run_limits != limits:
             raise ValueError(f"{run} used different scoring limits")
         limits = run_limits

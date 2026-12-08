@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import modal
 
-from competition.swarm_mixture import EXPORT_SECONDS, FAMILIES, PREFLIGHT_SECONDS, TOTAL_SECONDS, mixed_group
+from competition.swarm_mixture import FAMILIES, PREFLIGHT_SECONDS, TOTAL_SECONDS, mixed_group, training_seconds
 from competition.swarm_modal import BASE, NATIVE_RUNS, REVISION, TEMPLATE, resolve_swarm_checkpoint
 
 app = modal.App("halo-native-swarm", include_source=False)
@@ -216,6 +216,7 @@ def train(
     volume.reload()
     output = NATIVE_RUNS / run_id
     output.mkdir(parents=True, exist_ok=True)
+    deadline = _launch_deadline(output, training_seconds(mixture)) if mixture is not None else None
     frozen = output / "calibration.json"
     if frozen.exists() and frozen.read_text() != calibration:
         raise ValueError("the frozen calibration changed for this native swarm run")
@@ -237,10 +238,7 @@ def train(
         interrupted = output / "interrupted" / uuid4().hex
         interrupted.parent.mkdir(exist_ok=True)
         checkpoint_dir.rename(interrupted)
-    deadline = None
-    if mixture is not None:
-        deadline = _launch_deadline(output, TOTAL_SECONDS - EXPORT_SECONDS - mixture["preflight_seconds"])
-    elif smoke_seconds:
+    if smoke_seconds:
         _record_input(output / "smoke-budget-seconds", str(smoke_seconds))
         deadline = _launch_deadline(output, smoke_seconds)
         _record_input(output / "preflight-run-id", preflight_run_id)
@@ -312,6 +310,8 @@ def main(
         raise ValueError("load WHITECIRCLE_API_KEY from the ignored .env into the caller")
     trainer = train.with_options(secrets=[modal.Secret.from_dict({"WHITECIRCLE_API_KEY": key})])
     mixture = json.loads(Path(mixture_file).read_text()) if mixture_file else None
+    if mixture is not None:
+        training_seconds(mixture)
     trainer.remote(
         run_id, ids, Path(calibration_file).read_text(), data, preflight, steps, start_checkpoint, reviewer_tokens,
         mixture, resume, stop_after_first, smoke_seconds, verify_resume, preflight_run_id,
@@ -380,9 +380,7 @@ def pilot(
             "--prior-mixed", str(prior),
         ])
     else:
-        pilot_args.extend(["--out", str(output)])
-        if repair_tool_scope or charged_seconds:
-            pilot_args.append("--retest-deficits")
+        pilot_args.extend(["--out", str(output), "--retest-deficits"])
         if charged_seconds:
             pilot_args.extend(["--parallel-groups", "2"])
     try:

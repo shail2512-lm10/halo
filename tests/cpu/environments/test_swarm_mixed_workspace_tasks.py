@@ -78,3 +78,24 @@ def test_service_clocks_have_exact_target_with_only_scheduled_writes():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_reviewed_synthetic_tasks_remain_training_only():
+    tasks = {row["public"]["problem_id"]: row for row in authored_workspaces()}
+    expected = {
+        "order-fulfillment-state-machine": ("service", 1, 1),
+        "inventory-sync-conflict-resolution": ("service", 2, 1),
+        "support-credit-window": ("service", 2, 2),
+        "csv-filter-and-rank": ("artifact", 1, 1),
+        "json-reconcile-payments": ("artifact", 2, 1),
+        "exhibit-label-dispatch": ("artifact", 2, 2),
+    }
+    for slug, (family, inputs, outputs) in expected.items():
+        row = tasks[f"authored:{slug}"]
+        fixture = row["public"]["workspace"]
+        assert (row["split"], row["public"]["family"]) == ("train", family)
+        assert set(fixture["tools"]) == {"list_files", "read_file", "write_file"}
+        assert len(fixture["files"]) == inputs
+        assert len(fixture["writable"]) == outputs
+        assert inputs + outputs <= 4
+        assert set(fixture["files"]).isdisjoint(fixture["writable"])

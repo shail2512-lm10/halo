@@ -48,6 +48,7 @@
     ]
   },
   "01_Productivity_Flow_task_1_arxiv_digest": {
+    "empty_workspace": true,
     "sha256": "56e9e781134b2196098d242b19eb13cb37b2a2653f101e074e23c53517ec5d4a",
     "modalities": [
       "text"

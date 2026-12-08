@@ -3,6 +3,8 @@
 import json
 from collections.abc import Iterator
 
+from competition.swarm_synthetic_workspace_tasks import SYNTHETIC_WORKSPACES
+
 _FILE_TOOLS = ("list_files", "read_file", "write_file")
 
 
@@ -326,18 +328,12 @@ def _terminal_records():
 
 # The service records describe local state transitions with no service or network credentials.
 _SERVICES = (
-    ("gallery-pause", "Pause the west gallery appointment queue. Leave its waiting entries in place.",
-     {"east": {"open": True, "wait": 2}, "west": {"open": True, "wait": 5}},
-     {"east": {"open": True, "wait": 2}, "west": {"open": False, "wait": 5}}),
     ("paddle-return", "Record returns for paddles 7 and 5 in that order. Remove them from checked_out, "
      "then append their IDs to available in return order.",
      {"available": [3, 9], "checked_out": [5, 7, 11]}, {"available": [3, 9, 7, 5], "checked_out": [11]}),
     ("recycling-close-shift", "Close the active counter by adding today's count into total, setting today's "
      "count to zero, and incrementing the shift number.",
      {"shift": 17, "today": 28, "total": 221}, {"shift": 18, "today": 0, "total": 249}),
-    ("service-conference-capacity", "Reduce the remaining seats in room A by two. Add those two seats to room B, "
-     "which can accept up to 12, and keep C's allocation.",
-     {"A": 9, "B": 10, "C": 5}, {"A": 7, "B": 12, "C": 5}),
     ("confirm-tree-delivery", "Mark the delivered order elm-4 as received and roll its open quantity into "
      "received. Leave cedar-3 pending.",
      {"cedar-3": {"received": 0, "remaining": 8, "status": "pending"},
@@ -411,9 +407,6 @@ _SERVICES = (
      "and set locked to true if availability falls to zero.",
      {"E8": {"available": 3, "locked": False, "reserved": 1}, "E9": {"available": 7, "locked": False, "reserved": 0}},
      {"E8": {"available": 0, "locked": True, "reserved": 4}, "E9": {"available": 7, "locked": False, "reserved": 0}}),
-    ("auditorium-nightly", "Close the auditorium day. Add turnstile counts from both entrances to "
-     "lifetime_visits and zero the counters.",
-     {"east": 37, "lifetime_visits": 932, "west": 18}, {"east": 0, "lifetime_visits": 987, "west": 0}),
     ("dye-set-lifecycle", "Mark the finished red set as stored and copy the active batch ID into "
      "last_stored. Clear the red batch ID to null when stored.",
      {"red": {"batch": "D12", "last_stored": "D11", "state": "drying"}, "violet": {"batch": "D14", "state": "mixed"}},
@@ -458,7 +451,7 @@ def _service_records():
             "colons, and a trailing newline."
         )
         yield _record(
-            "train" if index < 22 else "valid", "service", slug, statement,
+            "train" if index < 19 else "valid", "service", slug, statement,
             {filename: _json(before)}, {filename: _json(after)},
         )
     for index, (slug, service, target, first, before, after, second, future_before, future_after) in enumerate(
@@ -499,10 +492,6 @@ _ARTIFACTS = (
     ("river-sensor-memo", {"shift.txt": "North cold 7°C; south steady 10°C; west offline; east steady 9°C.\n"},
      "Create readings.txt for online sensors only. Each line is name: temperature with no unit. Sort warmest first.",
      {"readings.txt": "south: 10\neast: 9\nnorth: 7\n"}),
-    ("screening-label-export", {"films.txt": "Reed 14m approved\nCoast 32m hold\nPulse 8m approved\n"},
-     "Create programme.txt containing approved entries in source order. Format each as the title followed by a space, "
-     "then the duration in square brackets with its m suffix.",
-     {"programme.txt": "Reed [14m]\nPulse [8m]\n"}),
     ("field-kitchen-order", {"order.txt": "Batch feeds 6. Base is 300g rice, 90g peas, 1 pinch salt. Make for 18.\n"},
      "Write shopping.txt with one line per ingredient in the listed order. Format rice and peas as name=Ng "
      "and the salt line as salt=Npinch where N is the scaled whole-number amount.",
@@ -522,9 +511,6 @@ _ARTIFACTS = (
      "Write marquee.txt with opening, feature, and closing performers in displayed order. Use "
      "the labels OPEN, FEATURE, and CLOSE followed by a space and the performer's uppercase name.",
      {"marquee.txt": "OPEN OLIN\nFEATURE SARA\nCLOSE MIKI\n"}),
-    ("recycling-docket", {"bins.txt": "glass 17kg\ncard 8kg\nmixed 13kg\ncard 6kg\n"},
-     "Write docket.tsv with columns bin and kg separated by tabs. Combine recurring categories, then sort alphabetically.",
-     {"docket.tsv": "bin\tkg\ncard\t14\nglass\t17\nmixed\t13\n"}),
     ("book-festival-map", {"map.txt": "Fiction is one floor above reception, reception is ground. "
                            "Poetry is one floor below fiction. Comics is above fiction by one floor.\n"},
      "Write floorplan.txt listing the three genres as Genre = N. Use ground floor 0 and list them by ascending floor.",
@@ -563,10 +549,6 @@ _ARTIFACTS = (
     ("accessibility-caption-cues", {"audio.txt": "09:01 soft knock\n08:54 wind gust\n09:14 cymbal\n"},
      "Create captions.txt in chronological order. Use time then a space then the sound description in square brackets.",
      {"captions.txt": "08:54 [wind gust]\n09:01 [soft knock]\n09:14 [cymbal]\n"}),
-    ("infodesk-contact-card", {"notes.txt": "Scene services at 200. Equipment desk at 410. "
-                               "Room booking at 312. Main desk at 100.\n"},
-     "Create one line in calls.txt with the room booking extension first and equipment second, separated by a slash.",
-     {"calls.txt": "312/410\n"}),
     ("coastal-phase-codes", {"survey.txt": "Dover returning; Filey offline; Gower active; Cromer active\n"},
      "Produce two plain-text manifests. Active place names belong in active.txt. Every other place belongs in "
      "other.txt. Sort each manifest alphabetically with one name per line and keep the names' casing.",
@@ -603,7 +585,7 @@ _ARTIFACTS = (
 def _artifact_records():
     for index, (slug, source, task, output) in enumerate(_ARTIFACTS):
         yield _record(
-            "train" if index < 24 else "valid", "artifact", slug,
+            "train" if index < 21 else "valid", "artifact", slug,
             f"{task} End every output line with a newline.", source, output,
         )
 
@@ -614,3 +596,6 @@ def authored_workspaces() -> Iterator[dict]:
     yield from _terminal_records()
     yield from _service_records()
     yield from _artifact_records()
+    for family, tasks in SYNTHETIC_WORKSPACES.items():
+        for build in tasks:
+            yield _record("train", family, *build())

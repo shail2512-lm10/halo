@@ -1,0 +1,34 @@
+{
+  "provider": "baseten",
+  "model": "openai/gpt-oss-120b",
+  "api_endpoint": "https://inference.baseten.co/v1/chat/completions",
+  "author_instruction": "Create four original synthetic training task designs for a network-isolated agent with only list_files, read_file and write_file. All data must be fictional and free of identifiable people, credentials, network access, security work, and external sites. Two designs must be simulated-service workflows with semantic JSON state changes and one small ambiguous-looking edge case resolved explicitly by the instruction. Two must be artifact workflows with up to two small files and a deterministic CSV or JSON artifact involving reconciliation or filtering with tie-breaking. Include one moderately difficult and one difficult task in each family, targeting no more than 4 tool turns per role. Avoid testing whitespace or counting documentation as completion. Return only a JSON object with a 'tasks' array. Each item must have 'family' (service or artifact), 'difficulty' (medium or hard), 'slug' (lowercase hyphenated), 'statement', 'fixtures' (relative plain text filenames to text contents), 'output_path', and 'edge_cases' (list of explicit grading requirements). Keep the fixtures small and legible. Do not include executable code, reference answers, benchmark names, or copied benchmark prompts.",
+  "judge_instruction": "Act as the independent design reviewer in a new review session. Review these fictional task designs against the agent's four-turn limit with list_files, read_file, and write_file. Report if a unique output can be determined, if the formatting requirements are incidental, and whether a deterministic private grader could enforce the described semantics. Do not invent benchmark scores or reward variation. Return only JSON with a 'reviews' array of objects with slug, feasible (boolean), deterministic (boolean), and one terse reason.",
+  "author_max_tokens": 5000,
+  "judge_max_tokens": 2400,
+  "reasoning_effort": "low",
+  "temperature": 0.2,
+  "usage": {
+    "author": {
+      "prompt_tokens": 326,
+      "completion_tokens": 1593,
+      "total_tokens": 1919
+    },
+    "judge": {
+      "prompt_tokens": 1686,
+      "completion_tokens": 275,
+      "total_tokens": 1961
+    }
+  },
+  "model_assisted": [
+    "order-fulfillment-state-machine",
+    "inventory-sync-conflict-resolution",
+    "csv-filter-and-rank",
+    "json-reconcile-payments"
+  ],
+  "added_locally": [
+    "support-credit-window",
+    "exhibit-label-dispatch"
+  ],
+  "review": "The outside judge accepted the four design sketches. The checked-in fixtures resolve timestamp, tie-breaking, file workflow and coverage ambiguities and compute expected states independently."
+}

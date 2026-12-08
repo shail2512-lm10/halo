@@ -1,8 +1,12 @@
+import json
+import threading
+from dataclasses import dataclass
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
 
+from competition import swarm_eval
 from competition.swarm_eval import grade
 from competition.swarm_eval_client import VllmGenerator
 from competition.swarm_eval_report import paired_report
@@ -107,6 +111,54 @@ def test_modal_training_can_select_a_single_hopper_gpu():
 
     engine.with_options.assert_called_once_with(gpu="H100", scaledown_window=60, max_containers=1)
     engine.with_options.return_value.assert_called_once_with(checkpoint="swarm-step-2", replica=1, compact=True)
+
+
+def test_parallel_evaluation_keeps_pairing_and_resumes_without_new_candidates(monkeypatch, tmp_path):
+    @dataclass
+    class FixtureEpisode:
+        turns: list
+        wall_seconds: float = 1.0
+
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text("{}")
+    rows = [
+        {
+            "platform": "fixture", "question_id": str(index), "difficulty": "easy", "metadata": "{}",
+            "public_test_cases": [], "private_test_cases": [],
+        }
+        for index in range(2)
+    ]
+    barrier = threading.Barrier(2)
+    commits = []
+
+    def episode(statement, workflow, seed, generate, observe):
+        barrier.wait(timeout=5)
+        commits.append((statement, seed))
+        return FixtureEpisode([{"program": "x", "completion": {"prompt_token_ids": [1], "sampled_token_ids": [2]}}])
+
+    monkeypatch.setattr(swarm_eval, "read_rows", lambda manifest: rows)
+    monkeypatch.setattr(swarm_eval, "scorer_source", lambda: "fixture")
+    monkeypatch.setattr(swarm_eval, "function_prelude", lambda _: "")
+    monkeypatch.setattr(swarm_eval, "verify_grader", Mock())
+    monkeypatch.setattr(swarm_eval, "VllmGenerator", Mock())
+    monkeypatch.setattr(swarm_eval, "decode_test_payload", lambda tests: tests)
+    monkeypatch.setattr(swarm_eval, "format_titled_statement", lambda row: row["question_id"])
+    monkeypatch.setattr(swarm_eval, "run_episode", episode)
+    monkeypatch.setattr(swarm_eval, "grade", lambda *args: {"passed": True})
+    args = SimpleNamespace(
+        output_dir=tmp_path / "output", manifest=manifest, checkpoint="fixture", backend="modal", workflow="solo",
+        seed=42, timeout=6, memory_mb=1024, gpu_count=1, public_timeout=5.0, public_output_chars=65536,
+        workers=2, revision=None, rollout_gpu=None, endpoint="http://localhost:8000/v1",
+    )
+    spec = SimpleNamespace(sandbox=object())
+    swarm_eval.evaluate(args, spec)
+    swarm_eval.evaluate(args, spec)
+    result = json.loads((args.output_dir / "results.json").read_text())
+    assert len(commits) == 2
+    assert len({seed for _, seed in commits}) == 2
+    assert [row["question_id"] for row in result["verdicts"]] == ["0", "1"]
+    assert result["config"]["workers"] == 2
+    assert "serving_gpu_hours" not in result
 
 
 if __name__ == "__main__":

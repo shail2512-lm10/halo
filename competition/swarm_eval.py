@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
@@ -206,6 +207,8 @@ def evaluate(args, spec):
         "public_output_chars": args.public_output_chars,
         "manifest": manifest,
     }
+    if args.workers != 1:
+        config["workers"] = args.workers
     if args.revision:
         config["revision"] = args.revision
     if args.rollout_gpu:
@@ -224,16 +227,14 @@ def evaluate(args, spec):
         generate = VllmGenerator(args.endpoint, args.checkpoint, rollout_gpu=args.rollout_gpu)
         if args.revision:
             generate.verify_revision(args.revision)
-        records = []
-        for row in read_rows(manifest):
+        def evaluate_problem(row):
             key = evaluation_key(row)
             key_bytes = json.dumps(key, separators=(",", ":")).encode()
             prefix = hashlib.sha256(key_bytes).hexdigest()
             path = root / (prefix + ".json")
             candidate_path = root / (prefix + ".candidate.json")
             if path.exists():
-                records.append(json.loads(path.read_text()))
-                continue
+                return json.loads(path.read_text())
             public = decode_test_payload(row["public_test_cases"])
             fn_name = json.loads(row["metadata"]).get("func_name")
             if not candidate_path.exists():
@@ -265,11 +266,16 @@ def evaluate(args, spec):
                 seconds=seconds,
                 input_tokens=sum(len(c["prompt_token_ids"]) for c in completions),
                 output_tokens=sum(len(c["sampled_token_ids"]) for c in completions),
-                serving_gpu_hours=args.gpu_count * seconds / 3600,
                 **verdict,
             )
+            if args.workers == 1:
+                record["serving_gpu_hours"] = args.gpu_count * seconds / 3600
             save_json(path, record)
-            records.append(record)
+            return record
+
+        started = time.monotonic()
+        with ThreadPoolExecutor(max_workers=args.workers) as pool:
+            records = list(pool.map(evaluate_problem, read_rows(manifest)))
         save_json(
             root / "results.json",
             {
@@ -277,7 +283,8 @@ def evaluate(args, spec):
                 "config": config,
                 "verdicts": records,
                 "pass_at_1": sum(r["passed"] for r in records) / len(records),
-                "serving_gpu_hours": sum(r["serving_gpu_hours"] for r in records),
+                "evaluation_invocation_seconds": time.monotonic() - started,
+                **({"serving_gpu_hours": sum(r["serving_gpu_hours"] for r in records)} if args.workers == 1 else {}),
             },
         )
 
@@ -298,6 +305,7 @@ def main():
     parser.add_argument("--public-timeout", type=float, default=5.0)
     parser.add_argument("--public-output-chars", type=int, default=65536)
     parser.add_argument("--memory-mb", type=int, default=1024)
+    parser.add_argument("--workers", type=int, choices=range(1, 5), default=1, help="Concurrent problems per replica")
     args = parser.parse_args()
     if min(args.timeout, args.memory_mb, args.gpu_count) <= 0:
         parser.error("timeout, memory, and serving GPU count must be positive")
@@ -309,6 +317,7 @@ def main():
         timeout=args.public_timeout,
         memory_limit_mb=args.memory_mb,
         max_output_size=args.public_output_chars,
+        modal_workers=args.workers if args.backend == "modal" else None,
     )
     try:
         evaluate(args, spec)

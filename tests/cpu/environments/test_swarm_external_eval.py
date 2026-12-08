@@ -91,11 +91,41 @@ def test_wildclaw_stages_cache_symlinks_as_local_files(tmp_path):
     blob.write_text("reviewed fixture")
     (workspace / "fixture.txt").symlink_to(blob)
 
-    result = external.stage_wildclaw([task], {task: {"sha256": hashlib.sha256(content).hexdigest()}}, harness, runtime)
+    empty_task = "01_Productivity_Flow_task_2_empty"
+    (definition.parent / f"{empty_task}.md").write_bytes(content)
+    digest = hashlib.sha256(content).hexdigest()
+    result = external.stage_wildclaw(
+        [task, empty_task], {task: {"sha256": digest}, empty_task: {"sha256": digest, "empty_workspace": True}},
+        harness, runtime,
+    )
     assert result[task].read_bytes() == content
     staged = runtime / "workspace" / category / "task_1_demo" / "exec" / "fixture.txt"
     assert not staged.is_symlink()
     assert staged.read_text() == "reviewed fixture"
+    assert list((runtime / "workspace" / category / "task_2_empty").iterdir()) == []
+
+
+def test_gaia_judge_key_is_separate_from_candidate(monkeypatch):
+    monkeypatch.setenv("BASETEN_API_KEY", "fixture-secret")
+    judge = external.require_gaia_judge("baseten", "openai/gpt-oss-120b", None)
+    assert judge == {
+        "provider": "baseten",
+        "model": "openai/gpt-oss-120b",
+        "url": "https://inference.baseten.co/v1",
+    }
+    assert external.gaia_judge_env(judge) == {
+        "OPENAI_API_KEY": "local-eval",
+        "HOSTED_VLLM_API_KEY": "fixture-secret",
+    }
+
+
+def test_gaia_judge_can_use_nebius_muse_and_rejects_other_hosts(monkeypatch):
+    monkeypatch.setenv("NEBIUS_TOKEN_FACTORY_API_KEY", "fixture-secret")
+    judge = external.require_gaia_judge("nebius", "meta-models/muse-spark-open", None)
+    assert judge["url"] == "https://api.tokenfactory.us-north1.nebius.com/v1"
+    assert external.gaia_judge_env(judge)["HOSTED_VLLM_API_KEY"] == "fixture-secret"
+    with pytest.raises(ValueError, match="Nebius|nebius"):
+        external.require_gaia_judge("nebius", judge["model"], "https://unrelated.example/v1")
 
 
 if __name__ == "__main__":

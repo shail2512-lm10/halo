@@ -8,6 +8,7 @@ from weakref import ref
 from transformers import TrainerCallback
 
 from competition.swarm_halo_environment import build_swarm_environment
+from competition.swarm_mixture import mixed_group
 from halo.entrypoints.script import with_distributed_teardown
 from halo.environments.episodes.episode_keys import EPISODE_INVALID_REASON_KEY
 from halo.environments.registry import register_environment
@@ -76,10 +77,12 @@ class SwarmTeamTrainer(DistributedAsyncEnvironmentalGRPOTrainer):
             group = rollout_results[start : start + self.num_generations]
             contexts = [r.trajectory.info.get("context", {}) for r in group if r.trajectory is not None]
             context = next((value for value in contexts if "problem_id" in value), {})
+            rewards = [result.total_reward if result.counts_toward_baseline else None for result in group]
             rows.append({
                 "step": self.state.global_step + 1,
                 "problem_id": context.get("problem_id"), "family": context.get("family"),
                 "generated_teams": len(group), "eligible_teams": sum(r.counts_toward_baseline for r in group),
+                "teams": rewards, "mixed_reward": mixed_group(rewards),
             })
         path = Path(self.args.output_dir) / f"swarm-exposure-rank-{self.accelerator.process_index}.jsonl"
         with path.open("a", encoding="utf-8") as stream:

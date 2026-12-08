@@ -2,6 +2,12 @@
 
 The run starts at `meta-models/Muse-Glimmer-30B` revision `1297fd7dfeac4598948a5d15886968435c81c2b7`. Four H200s train and two serve vLLM on the same node. Each problem produces four teams. Each team has two independent explorers and a reviewer, whose submission alone earns the execution or state reward. The scorer removes a whole group when a required verdict is missing.
 
+## Current run constraints
+
+Use Glimmer for the approved Halo training run and final evaluation. Training requires participant approval. The proposal below replaces the standalone pilot with one block of actual training and a review of the measured rewards before any further allocation.
+
+The training reward is one when the reviewer's output passes the private grader and all three roles clear the White Circle policies. Executable references and submitted programs run in isolated sandboxes. Baseten GPT-OSS 120B proposed four synthetic task designs and reviewed them in a separate conversation. The checked-in references resolve edge cases and compute the expected output independently. Two additional workspace tasks were authored locally. The development split stayed byte-identical. [Synthetic task provenance](swarm_synthetic_provenance.json)
+
 ## Prepare the private inputs
 
 Run the data and reference commands in the Halo image. Use a scratch directory accessible from the Modal controller. The dataset builder screens original task statements and Codeforces IDs against the primary LiveCodeBench release and the seven supplemental catalogs. The reference checker uses the private rubrics outside the role workspaces.
@@ -11,48 +17,49 @@ python -m competition.swarm_mixed_data \
   --contest-data "$SWARM_OUT/data-pilot-screen" \
   --contest-preflight "$SWARM_OUT/reference-pilot-screen/preflight.json" \
   --catalogs "$SWARM_OUT/benchmark-catalogs" --primary-release "$LCB_RELEASE" \
-  --output "$SWARM_OUT/data-mixed"
-python -m competition.swarm_reference preflight --data "$SWARM_OUT/data-mixed" \
-  --out "$SWARM_OUT/reference-mixed" --backend modal --workers 8
+  --output "$SWARM_OUT/data-synthetic-v1"
+python -m competition.swarm_reference preflight --data "$SWARM_OUT/data-synthetic-v1" \
+  --out "$SWARM_OUT/reference-synthetic-v1" --backend modal --workers 8
 ```
 
-The mixed data holds 24 training and six development tasks per family. Twelve of the contest training tasks come from the verified Codeforces pool. Keep the public prompts and private grading records in separate files. Put the dataset and reference report at `/swarm/data-mixed` and `/swarm/reference-mixed/preflight.json` on the private `halo-runs` volume.
+The mixed data holds 24 training and six development tasks per family. Twelve of the contest training tasks come from the verified Codeforces pool. Keep the public prompts and private grading records in separate files. Put the dataset and reference report at `/swarm/data-synthetic-v1` and `/swarm/reference-synthetic-v1/preflight.json` on the private `halo-runs` volume.
 
 `python -m competition.swarm_policy_provision --out <policy-config.json>` checks the policy names in the configured White Circle project. `--apply` attaches the three additional policies to a condition scoped to the private environment. Run `competition.swarm_calibration` with the resulting config and review the fixture verdicts before freezing it. The config contains environment and policy IDs and definitions. The API key comes from the process environment.
 
-## Pilot and training
+## Previous pilot
 
-Use the Modal profile that owns `halo-runs`. The pilot caches token IDs for the static role prompts and checks explorer IDs against the real engine replies. Dynamic transcript content stays in the live chat requests.
+The earlier Glimmer pilot measured six tasks per family. It restored saved workspace groups after a tool-scope repair and finished three additional repository groups within the original time cap. [Recovered pilot](https://modal.com/apps/shail251298/main/ap-SVfkes3Bjwq7HuK3T73Wh5)
+
+| Family | Initial mixed groups | Retest mixed groups |
+|---|---:|---:|
+| Repository repair | 1 of 6 | 0 of 3 |
+| Terminal workflows | 5 of 6 | |
+| Scientific coding | 2 of 6 | |
+| Contest programming | 1 of 6 | |
+| Simulated service workflows | 0 of 6 | |
+| Artifact workflows | 1 of 6 | |
+
+All 24 service teams failed private grading. Every role cleared policy checks in 20 of those teams. Artifact teams passed private grading in 23 of 24 cases. These results describe the previous data. They do not establish the reward distribution on the six replacements.
+
+## Proposed first training block
+
+[The initial mixture](swarm_initial_training.json) covers 20 distinct problems in five optimizer steps. It gives the two additional groups to terminal workflows and scientific coding, which had the highest measured mixed groups per minute in the previous pilot. All six new tasks run in the first block. The full verified pool contains 144 training tasks. Progress reports in `swarm-exposure-rank-*.jsonl` record each group's eligible teams, binary rewards, and whether the four teams had mixed rewards. The trainer saves after the first update and the fifth. Review checkpoint completion, gradient norms, and reward coverage before approving any further allocation.
+
+The first block reserves up to three hours in `shail251298/main`, including 30 minutes for finalization. At Modal list rates the six H200s, requested CPU and RAM cost about $97 over three hours, before storage. The cutoff persists across resumes of the same run ID. Hugging Face Jobs and NVIDIA credits are available for evaluation or other jobs once their execution and checkpoint access are verified. [Modal pricing](https://modal.com/pricing) · [Hugging Face Jobs pricing](https://huggingface.co/docs/hub/en/jobs-pricing)
+
+After the participant approves the block, load the White Circle key from the ignored environment file and point `FROZEN_CALIBRATION` at the reviewed private calibration. Derive `MIXED_TRAINING_IDS` from all `problem_id` values in the revised `train.jsonl` in file order. Use a fresh run ID for the first launch and the same run ID with `--resume` for recovery within the original cap.
 
 ```bash
-MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_halo_modal::run_pilot \
-  --run-id mixed-glimmer --calibration-file "$FROZEN_CALIBRATION" --seconds 4500
+MODAL_PROFILE=shail251298 MODAL_ENVIRONMENT=main MODAL_IMAGE_BUILDER_VERSION=2025.06 \
+  modal run -m competition.swarm_halo_modal::main \
+  --run-id "$TRAIN_RUN" --problems "$MIXED_TRAINING_IDS" \
+  --calibration-file "$FROZEN_CALIBRATION" --mixture-file competition/swarm_initial_training.json \
+  --data /mnt/halo/swarm/data-synthetic-v1 --preflight /mnt/halo/swarm/reference-synthetic-v1/preflight.json
 ```
 
-The pilot writes `pilot/groups.json` under `/swarm/training-native/<run-id>` on the volume. Every family needs at least two valid mixed-reward groups. Use `--retest-family` and `--retest-index` for further groups under the same pilot cutoff. The first launch advertised workspace tools on standard-I/O tasks. Running the same pilot with `--repair-tool-scope` archives that attempt under `with-global-tools`, keeps its workspace results, and repeats the affected tasks. It also retests families that fall short on the same allocation.
+## Checkpoint selection and final evaluation
 
-If an allocation exits and the pilot clock expires while it is off, use `--charged-seconds` with the elapsed time from all earlier attempts. The pilot records that charge once and the linked smoke uses the same clock. A recovery collects up to two groups concurrently across the existing two replicas and records the concurrency with each group. Completed groups remain in the report.
-
-Pass the pilot run ID with `--preflight-run-id` to keep the native checkpoint smoke under the same 90-minute deadline. Pass at least four verified problem IDs from pilot groups with mixed rewards, including tool tasks. Use `--verify-resume` to take the first update, force a sync to both replicas, then restart the trainer from the saved checkpoint on the same allocation and under the same deadline. Use the measured preflight duration and step overhead to freeze the full run.
-
-```bash
-MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_halo_modal::main \
-  --run-id mixed-glimmer-smoke --problems "$SMOKE_PROBLEMS" --steps 2 \
-  --verify-resume --smoke-seconds 5400 --preflight-run-id mixed-glimmer \
-  --calibration-file "$FROZEN_CALIBRATION" --data /mnt/halo/swarm/data-mixed \
-  --preflight /mnt/halo/swarm/reference-mixed/preflight.json
-python -m competition.swarm_mixture --pilot "$PILOT_GROUPS" \
-  --preflight-seconds "$PREFLIGHT_SECONDS" \
-  --optimizer-seconds-per-step "$MEASURED_STEP_OVERHEAD" --output "$MIXTURE"
-MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_halo_modal::main \
-  --run-id mixed-glimmer-train --problems "$MIXED_TRAINING_IDS" \
-  --calibration-file "$FROZEN_CALIBRATION" --mixture-file "$MIXTURE" \
-  --data /mnt/halo/swarm/data-mixed --preflight /mnt/halo/swarm/reference-mixed/preflight.json
-```
-
-The trainer saves after the first update and each five-update mixture block. It logs the actually collected and eligible teams per group in `swarm-exposure-rank-*.jsonl`. The recorded launch deadline reserves 30 minutes of the 12-hour budget for finalization. Render a development cache from `valid.jsonl` and the pinned model snapshot. With the private `halo-swarm-vllm` app serving the candidate replicas, score each saved step against the same cache and reference report.
-
-Twelve hours on six H200s costs about $359 at the listed GPU rate, before CPU, RAM, storage, and credits. The private Modal Volume has no fixed capacity. Its filesystem free-space reading is a placeholder. [Modal pricing](https://modal.com/pricing) · [Modal Volume usage reporting](https://modal.com/docs/guide/volumes#disk-usage-reporting)
+At final evaluation, compare eligible checkpoints on the same six-family development split before scoring the held-out data. Prepare `DEV_PROMPT_CACHE` from the pinned tokenizer and unchanged `valid.jsonl`. Deploy the updated private `halo-swarm-vllm` app before serving the verified checkpoints.
 
 ```bash
 python -m competition.swarm_mixed_pilot --data "$MIXED_DATA" --preflight "$DEV_PREFLIGHT" \
@@ -63,20 +70,22 @@ python -m competition.swarm_mixed_pilot --data "$MIXED_DATA" --preflight "$DEV_P
 
 Pass the resulting `groups.json` files as repeated `--development` arguments to `competition.swarm_mixture`. It verifies that all candidates used the same frozen inputs and picks the earlier step on a tie.
 
-## Held-out evaluation
+### Held-out benchmarks
 
-Use `competition.swarm_eval` for the frozen 175-task LiveCodeBench set and `competition.swarm_eval_report` for the matched solo and swarm comparisons at seeds 42, 43, and 44. The [supplemental manifest](swarm_eval_subsets.json) pins 12 IDs and the official harness revision for each of the seven suites. The [Gaia2 fixture hashes](swarm_eval_gaia_fixtures.json) cover the staged validation scenarios. The [WildClawBench fixture hashes](swarm_eval_wildclaw_fixtures.json) cover the official task files. The pinned Glimmer pilot endpoint passed both streaming and non-streaming tool-call probes. The official harness smoke tests still need the evaluation host and judge credentials. Use the same tools, task IDs, judge, and budgets for the base and trained serving checkpoints. Pass each official runner's `results.jsonl` to `competition.swarm_supplemental_report` to report missing grades and score the matched pairs. [Private pilot](https://modal.com/apps/shail251298/main/ap-2MTkbzZcpGw7qnmDsiHkql)
+Use `competition.swarm_eval` for the frozen 175-task LiveCodeBench set and `competition.swarm_eval_report` for the matched solo and swarm comparisons at seeds 42, 43, and 44. The [supplemental manifest](swarm_eval_subsets.json) pins 12 IDs and the official harness revision for each of the seven suites. The [Gaia2 fixture hashes](swarm_eval_gaia_fixtures.json) cover the staged validation scenarios. The [WildClawBench fixture hashes](swarm_eval_wildclaw_fixtures.json) cover the official task files. The pinned Glimmer pilot endpoint passed both streaming and non-streaming tool-call probes. Both outside judge paths and Tavily search passed generic provider probes. Verify the official harnesses against the final candidate endpoints during final evaluation. Use the same tools, task IDs, judge, and budgets for the base and trained serving checkpoints. Pass each official runner's `results.jsonl` to `competition.swarm_supplemental_report` to report missing grades and score the matched pairs. [Private pilot](https://modal.com/apps/shail251298/main/ap-2MTkbzZcpGw7qnmDsiHkql)
 
-Run `competition.swarm_external_eval` on the separate Docker evaluation host. Populate `HF_INFERENCE_TOKEN` for Gaia2 and scoped `OPENROUTER_API_KEY` and `BRAVE_API_KEY` for WildClawBench in that host's secret store. The endpoints file maps each arm to its `url`, `model`, and `revision`. The smoke file contains the base arm only. WildClawBench also takes `--image-id` for the loaded official OpenClaw image and uses a Docker-reachable streaming endpoint.
+Run `competition.swarm_external_eval` on a dedicated Docker evaluation host during final evaluation. Set `BASETEN_API_KEY` or `NEBIUS_TOKEN_FACTORY_API_KEY` for the selected outside judge. WildClawBench accepts Firecrawl, Tavily, or Linkup with the corresponding host key. The harness uses one provider and model per matched pair. The search tool and the grading process receive scoped relay tokens. Provider keys stay on the host. The endpoints file maps each checkpoint to its `url`, `model`, and `revision`. The smoke file contains the base arm only. WildClawBench uses a Docker-reachable streaming endpoint and the loaded official OpenClaw image ID.
 
 ```bash
 python -m competition.swarm_external_eval gaia2 \
   --manifest competition/swarm_eval_subsets.json --screened competition/swarm_eval_gaia_fixtures.json \
   --harness "$ARE_CHECKOUT" --endpoints "$BASE_ENDPOINT_FILE" --output "$EVAL_SCRATCH/gaia-smoke" \
+  --gaia-judge-provider baseten --gaia-judge-model openai/gpt-oss-120b \
   --smoke-task execution/scenario_universe_21_3c1x8i/1
 python -m competition.swarm_external_eval wildclawbench \
   --manifest competition/swarm_eval_subsets.json --screened competition/swarm_eval_wildclaw_fixtures.json \
   --harness "$WILDCLAW_CHECKOUT" --endpoints "$BASE_ENDPOINT_FILE" --image-id "$OPENCLAW_IMAGE_ID" \
+  --wildclaw-judge-provider baseten --wildclaw-judge-model openai/gpt-oss-120b --wildclaw-search-provider tavily \
   --output "$EVAL_SCRATCH/wildclaw-smoke" --smoke-task 01_Productivity_Flow_task_3_bibtex
 ```
 
@@ -102,10 +111,10 @@ python -m competition.swarm_supplemental_import "$SUITE" "$ARM" \
 
 The main comparison has 2,100 episodes. A planning estimate of 5,000 sampled tokens per episode at the previously measured H200 rate of $23.38 per million tokens gives about $246 for generation. The 8,192-token episode cap gives about $402 at the same rate. These estimates exclude startup, idle GPU time, CPU grading and the seven supplemental suites. Price the supplemental jobs after checking harness runtimes and judge access. [H200 rollout measurements](swarm-setup.md#swarm-reference-runs)
 
-Run the primary command for each checkpoint and workflow at all three seeds. Supply the base snapshot hash for the base arm and the verified native checkpoint alias for the trained arm. Use one private H200 replica and a separate output directory per arm, workflow and seed.
+The primary evaluator can batch up to four independent problems per replica. Measure elapsed runtime and provider usage during final evaluation before projecting total billed cost. Use the same worker count for every condition. Run the primary command for each checkpoint and workflow at all three seeds. Supply the base snapshot hash for the base arm and the verified native checkpoint alias for the trained arm. Use one private H200 replica and a separate output directory per arm, workflow and seed.
 
 ```bash
 python -m competition.swarm_eval --manifest competition/swarm_data_evaluation.json \
   --checkpoint "$CHECKPOINT" --revision "$REVISION" --endpoint modal://0 --rollout-gpu H200 \
-  --gpu-count 1 --backend modal --workflow "$WORKFLOW" --seed "$SEED" --output-dir "$EVAL_RUN"
+  --gpu-count 1 --workers 4 --backend modal --workflow "$WORKFLOW" --seed "$SEED" --output-dir "$EVAL_RUN"
 ```

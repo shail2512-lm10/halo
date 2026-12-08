@@ -81,7 +81,7 @@ async def _play(env, session, server, row, team):
         return None, type(exc).__name__, None
 
 
-async def _collect_groups(env, session, servers, public, selected, out, manifest, minimum=None, parallel=1):
+async def _collect_groups(env, session, servers, public, selected, out, manifest, minimum=None, parallel=1, max_new=None):
     out.mkdir(parents=True, exist_ok=True)
     settings, results_path = out / "run.json", out / "groups.json"
     manifest = {**manifest, "selection": selected}
@@ -107,7 +107,7 @@ async def _collect_groups(env, session, servers, public, selected, out, manifest
         }
 
     mixed = sum(mixed_group(group["teams"]) for group in results)
-    pending = [key for key in selected if key not in completed]
+    pending = [key for key in selected if key not in completed][:max_new]
     for start in range(0, len(pending), parallel):
         if minimum is not None and mixed >= minimum:
             break
@@ -126,6 +126,26 @@ async def _collect_groups(env, session, servers, public, selected, out, manifest
                 group.cancel()
             await asyncio.gather(*groups, return_exceptions=True)
     return results
+
+
+async def _retest_deficits(env, session, servers, public, unused, output, manifest, results):
+    attempts = []
+    for family in FAMILIES:
+        prior = sum(mixed_group(row["teams"]) for row in results if row["family"] == family)
+        if prior < 2:
+            choices = sorted(key for key in unused if public[key]["family"] == family)[:PILOT_TASKS]
+            attempts.append((prior, family, choices))
+    attempts.sort(key=lambda attempt: attempt[0])
+    while attempts:
+        remaining = []
+        for prior, family, choices in attempts:
+            retest = await _collect_groups(
+                env, session, servers, public, choices, output / "retests" / f"{family}-1",
+                {**manifest, "prior_mixed": prior}, 2 - prior, max_new=1,
+            )
+            if len(retest) < len(choices) and prior + sum(mixed_group(row["teams"]) for row in retest) < 2:
+                remaining.append((prior, family, choices))
+        attempts = remaining
 
 
 async def collect(args):
@@ -167,15 +187,7 @@ async def collect(args):
                 env, session, servers, public, selected, args.out, manifest, minimum, parallel=args.parallel_groups,
             )
             if args.retest_deficits:
-                checked_unused = checked - set(selected)
-                for family in FAMILIES:
-                    prior = sum(mixed_group(row["teams"]) for row in results if row["family"] == family)
-                    if prior < 2:
-                        choices = sorted(key for key in checked_unused if public[key]["family"] == family)[:PILOT_TASKS]
-                        await _collect_groups(
-                            env, session, servers, public, choices, args.out / "retests" / f"{family}-1",
-                            {**manifest, "prior_mixed": prior}, 2 - prior,
-                        )
+                await _retest_deficits(env, session, servers, public, checked - set(selected), args.out, manifest, results)
     finally:
         env.close()
 

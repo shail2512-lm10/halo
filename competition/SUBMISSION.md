@@ -19,7 +19,7 @@ The experiment post-trains Muse Glimmer across repository repair, terminal workf
 
 ## Result
 
-All 144 training and 36 development references passed the isolated grader. The pilot, full training, and held-out scores are pending.
+All 144 training and 36 development references passed the isolated grader. The base-model pilot fell short of the mixed-reward threshold. Full training and held-out comparisons are pending.
 
 ## How to reproduce
 

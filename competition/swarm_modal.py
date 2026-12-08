@@ -64,6 +64,7 @@ def resolve_swarm_checkpoint(name):
     startup_timeout=1800,
     timeout=900,
 )
+@modal.concurrent(max_inputs=4)
 class SwarmEngine:
     checkpoint: str = modal.parameter()
     replica: int = modal.parameter()
