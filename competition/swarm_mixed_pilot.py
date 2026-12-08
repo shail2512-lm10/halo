@@ -11,7 +11,7 @@ import aiohttp
 
 from competition.swarm_eval_client import VllmGenerator
 from competition.swarm_halo_environment import WORKSPACE_TURNS_PER_ROLE, SwarmHaloEnvironment
-from competition.swarm_mixture import FAMILIES, PILOT_TASKS, PREFLIGHT_SECONDS, TEAMS_PER_GROUP
+from competition.swarm_mixture import FAMILIES, PILOT_TASKS, PREFLIGHT_SECONDS, TEAMS_PER_GROUP, mixed_group
 from competition.swarm_modal import BASE, REVISION
 from competition.swarm_pilot import _digest, _read, _rows, _statement, _write
 from competition.swarm_reference import require_reference_preflight
@@ -111,6 +111,8 @@ async def collect(args):
         "calibration_sha256": _digest(args.calibration), "prompt_cache_sha256": _digest(args.prompt_cache),
         "preflight_sha256": _digest(args.preflight), "endpoints": args.endpoint,
     }
+    if args.retest_family:
+        manifest["prior_mixed"] = args.prior_mixed
     args.out.mkdir(parents=True, exist_ok=True)
     settings, results_path = args.out / "run.json", args.out / "groups.json"
     if settings.exists() and _read(settings) != manifest:
@@ -122,6 +124,8 @@ async def collect(args):
     try:
         async with aiohttp.ClientSession() as session:
             for key in selected[len(results):]:
+                if args.retest_family and args.prior_mixed + sum(mixed_group(group["teams"]) for group in results) >= 2:
+                    break
                 started = time.monotonic()
                 row = public[key]
                 outcomes = await asyncio.gather(*[
@@ -146,6 +150,7 @@ def main():
     parser.add_argument("--checkpoint", default=BASE, help="Use a native serving alias to score the development split")
     parser.add_argument("--retest-family", choices=FAMILIES)
     parser.add_argument("--retest-index", type=int, choices=range(4), default=0)
+    parser.add_argument("--prior-mixed", type=int, choices=(0, 1), default=0)
     parser.add_argument("--seconds", type=int, default=PREFLIGHT_SECONDS)
     args = parser.parse_args()
     if args.seconds < 1 or (args.checkpoint == BASE and args.seconds > PREFLIGHT_SECONDS):

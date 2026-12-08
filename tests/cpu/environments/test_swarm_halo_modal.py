@@ -114,5 +114,14 @@ def test_only_complete_native_checkpoints_can_be_served_or_warm_started(monkeypa
     assert swarm_modal.resolve_swarm_checkpoint(alias) == model
 
 
+def test_native_smoke_requires_a_nonzero_gradient_at_the_checked_step(tmp_path):
+    state = tmp_path / "trainer_state.json"
+    state.write_text(json.dumps({"global_step": 2, "log_history": [{"step": 1, "grad_norm": 0.4}]}))
+    with pytest.raises(RuntimeError, match="no recorded nonzero"):
+        launcher._require_smoke_update(tmp_path)
+    state.write_text(json.dumps({"global_step": 2, "log_history": [{"step": 2, "grad_norm": 0.25}]}))
+    launcher._require_smoke_update(tmp_path)
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

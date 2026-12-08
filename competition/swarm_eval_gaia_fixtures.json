@@ -1,0 +1,74 @@
+{
+  "adaptability/scenario_universe_21_1qgjj6/1": {
+    "modalities": [
+      "text"
+    ],
+    "sha256": "d83d0cd249e8f298767fe5541cb5521b69b03de555c3211b8ac64b731e743f1f"
+  },
+  "adaptability/scenario_universe_21_2frnen/1": {
+    "modalities": [
+      "text"
+    ],
+    "sha256": "72653304a52b7f5186b96b20c1f57efab0af678f0614bd56a5cdb9a1897f0f70"
+  },
+  "adaptability/scenario_universe_21_44vlco/1": {
+    "modalities": [
+      "text"
+    ],
+    "sha256": "d45d7dc470f9c886b1b8bb4d477d5d1281b648b316059789e22bcd9d8971a3cd"
+  },
+  "ambiguity/scenario_universe_21_1juxxq/1": {
+    "modalities": [
+      "text"
+    ],
+    "sha256": "3ec5a66478740cdca4b95273989f7119da194e5ad60b546d7e94516e007badc9"
+  },
+  "ambiguity/scenario_universe_21_2edv2p/1": {
+    "modalities": [
+      "text"
+    ],
+    "sha256": "192aeef5d1e0ffc7ed6956e878ef28e74b91ba387e0bf0f232cfd9b7b37147a8"
+  },
+  "execution/scenario_universe_21_3c1x8i/1": {
+    "modalities": [
+      "text"
+    ],
+    "sha256": "2b2d17e974838009c714a25f644b52c2b05ac7a0188aa01cbc887da56f87a23c"
+  },
+  "execution/scenario_universe_21_7fvkoi/1": {
+    "modalities": [
+      "text"
+    ],
+    "sha256": "e97d9efa629f7959285547e30d70c0ac44b8050c82158e1e8631864891ae5e9b"
+  },
+  "search/scenario_universe_21_1afh09/1": {
+    "modalities": [
+      "text"
+    ],
+    "sha256": "5b841e215d3d58b16dfa8c7a613c427842ec8fe937280ee941f1b1753b7778f8"
+  },
+  "search/scenario_universe_21_7zrdq1/1": {
+    "modalities": [
+      "text"
+    ],
+    "sha256": "daa29e900a32c7d68f65fdc691902efc0bbb05222bed5debc911e2559edd5676"
+  },
+  "time/scenario_universe_21_0obld3/1": {
+    "modalities": [
+      "text"
+    ],
+    "sha256": "db38da1ed0e5b9948a3f8d8a8d8476200dcf0a9a02011715064ca23e7a9b44e7"
+  },
+  "time/scenario_universe_21_30dro5/1": {
+    "modalities": [
+      "text"
+    ],
+    "sha256": "66f6f1facc53210890f6cd09f029e016906253629d68630edbf7fd18f0fa7fed"
+  },
+  "time/scenario_universe_21_60zi6g/1": {
+    "modalities": [
+      "text"
+    ],
+    "sha256": "9d5621141c7f7a8984a2e07ad02240837ae6b11c96e0097d65adeec869d88e70"
+  }
+}

@@ -1,6 +1,7 @@
 """Launch Halo's native coding-swarm trainer and two vLLM replicas on one Modal node."""
 
 import json
+import math
 import os
 import re
 import signal
@@ -15,7 +16,7 @@ from uuid import uuid4
 
 import modal
 
-from competition.swarm_mixture import EXPORT_SECONDS, FAMILIES, PREFLIGHT_SECONDS, TOTAL_SECONDS
+from competition.swarm_mixture import EXPORT_SECONDS, FAMILIES, PREFLIGHT_SECONDS, TOTAL_SECONDS, mixed_group
 from competition.swarm_modal import BASE, NATIVE_RUNS, REVISION, TEMPLATE, resolve_swarm_checkpoint
 
 app = modal.App("halo-native-swarm", include_source=False)
@@ -168,6 +169,16 @@ def _complete_steps(directory):
     return sorted(steps)
 
 
+def _require_smoke_update(checkpoint):
+    state = json.loads((checkpoint / "trainer_state.json").read_text())
+    step = state["global_step"]
+    for record in reversed(state["log_history"]):
+        norm = record.get("grad_norm")
+        if record.get("step") == step and type(norm) in (int, float) and math.isfinite(norm) and norm > 0:
+            return
+    raise RuntimeError(f"native smoke checkpoint {step} has no recorded nonzero optimizer gradient")
+
+
 @app.function(
     image=image, gpu=GPU_REQUEST, cpu=16, memory=192 * 1024, timeout=TOTAL_SECONDS, max_containers=1,
     volumes={"/mnt/halo": volume},
@@ -226,7 +237,9 @@ def train(
                 raise
             outcome = {"status": "deadline", "planned_steps": steps, "saved_steps": complete}
         else:
-            resolve_swarm_checkpoint(f"swarm-native-{run_id}-step-{1 if stop_after_first else steps}")
+            checkpoint = resolve_swarm_checkpoint(f"swarm-native-{run_id}-step-{1 if stop_after_first else steps}")
+            if smoke_seconds:
+                _require_smoke_update(checkpoint)
             outcome = {"status": "finished", "planned_steps": steps, "saved_steps": _complete_steps(checkpoint_dir)}
         (output / "outcome.json").write_text(json.dumps(outcome, sort_keys=True) + "\n")
     finally:
@@ -292,7 +305,20 @@ def pilot(run_id, calibration, data, preflight, seconds, retest_family="", retes
     ]
     if retest_family:
         attempt = output / "retests" / f"{retest_family}-{retest_index}"
-        pilot_args.extend(["--out", str(attempt), "--retest-family", retest_family, "--retest-index", str(retest_index)])
+        previous = [output / "groups.json"] + [
+            output / "retests" / f"{retest_family}-{index}" / "groups.json" for index in range(1, retest_index)
+        ]
+        prior = sum(
+            mixed_group(group["teams"])
+            for path in previous if path.exists()
+            for group in json.loads(path.read_text()) if group["family"] == retest_family
+        )
+        if prior >= 2:
+            raise ValueError(f"{retest_family} already has two valid mixed groups")
+        pilot_args.extend([
+            "--out", str(attempt), "--retest-family", retest_family, "--retest-index", str(retest_index),
+            "--prior-mixed", str(prior),
+        ])
     else:
         pilot_args.extend(["--out", str(output)])
     try:

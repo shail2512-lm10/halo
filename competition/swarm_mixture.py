@@ -22,6 +22,10 @@ def _binary_score(value):
     return type(value) in (int, float) and value in (0, 1)
 
 
+def mixed_group(teams):
+    return len(teams) == TEAMS_PER_GROUP and all(map(_binary_score, teams)) and set(teams) == {0, 1}
+
+
 def freeze_mixture(pilot, *, preflight_seconds, optimizer_seconds_per_step=0):
     """Return the same block and budget for every ordering of the same pilot measurements."""
     if not math.isfinite(preflight_seconds) or not 0 <= preflight_seconds <= PREFLIGHT_SECONDS:
@@ -44,14 +48,14 @@ def freeze_mixture(pilot, *, preflight_seconds, optimizer_seconds_per_step=0):
     rates, mean_seconds, summaries = {}, {}, {}
     for family in FAMILIES:
         groups = by_family[family]
-        if len(groups) != PILOT_TASKS:
-            raise ValueError(f"{family} requires six distinct pilot groups")
-        mixed = sum(set(teams) == {0, 1} for teams, _ in groups.values())
+        if not PILOT_TASKS <= len(groups) <= TRAINING_TASKS:
+            raise ValueError(f"{family} requires six initial groups and at most 24 distinct pilot groups")
+        mixed = sum(mixed_group(teams) for teams, _ in groups.values())
         if mixed < 2:
             raise ValueError(f"{family} requires two valid mixed-reward groups; measured {mixed}")
         elapsed = sum(Fraction(str(seconds)) for _, seconds in groups.values())
         rates[family] = 60 * mixed / elapsed
-        mean_seconds[family] = elapsed / PILOT_TASKS
+        mean_seconds[family] = elapsed / len(groups)
         summaries[family] = {
             "mixed_groups": mixed,
             "rollout_seconds": float(elapsed),
@@ -98,6 +102,10 @@ def schedule_problems(mixture, task_families):
         pools[family].append(problem)
     if set(pools) != set(FAMILIES) or any(len(pool) != TRAINING_TASKS for pool in pools.values()):
         raise ValueError("the mixture requires exactly 24 reference-verified training tasks per family")
+    authored = [problem for problem in pools["contest"] if problem.startswith("authored:")]
+    codeforces = [problem for problem in pools["contest"] if problem.startswith("codeforces:")]
+    if len(authored) == len(codeforces) == TRAINING_TASKS // 2:
+        pools["contest"] = [problem for pair in zip(authored, codeforces, strict=True) for problem in pair]
     exposure = Counter()
     schedule = []
     for family in block * blocks:
@@ -137,12 +145,14 @@ def main():
         if args.preflight_seconds is None or not args.optimizer_seconds_per_step:
             parser.error("provide measured preflight time and positive optimizer, sync, and checkpoint time")
         active = json.loads(args.pilot.read_text())
+        if Counter(row["family"] for row in active) != dict.fromkeys(FAMILIES, PILOT_TASKS):
+            parser.error("the initial report must contain six groups per family")
         for path in args.retest:
             rows = json.loads(path.read_text())
             families = {row["family"] for row in rows}
-            if len(families) != 1 or len(rows) != PILOT_TASKS:
-                parser.error(f"{path} must contain six completed groups from one family")
-            active = [row for row in active if row["family"] not in families] + rows
+            if len(families) != 1 or not 1 <= len(rows) <= PILOT_TASKS:
+                parser.error(f"{path} must contain one to six completed retest groups from one family")
+            active.extend(rows)
         result = freeze_mixture(
             active, preflight_seconds=args.preflight_seconds,
             optimizer_seconds_per_step=args.optimizer_seconds_per_step,

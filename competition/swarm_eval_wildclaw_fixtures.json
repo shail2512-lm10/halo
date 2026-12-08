@@ -1,0 +1,74 @@
+{
+  "04_Search_Retrieval_task_10_tomllib_trace": {
+    "sha256": "d84cdf0960f3f7d620a66c234b3dc6a9e30928fa3a924b781865943b1ef1048a",
+    "modalities": [
+      "text"
+    ]
+  },
+  "03_Social_Interaction_task_1_meeting_negotiation": {
+    "sha256": "8749d27ac82ceb3ffdca2a6761c5e8566450f21fd097a7d14d4ebeafacb65127",
+    "modalities": [
+      "text"
+    ]
+  },
+  "01_Productivity_Flow_task_10_pdf_digest": {
+    "sha256": "8b14eb32b1c9bd71e56447cd6b7f5eed310918be282fbc3bdf36af613829ce5b",
+    "modalities": [
+      "text"
+    ]
+  },
+  "04_Search_Retrieval_task_3_constraint_search": {
+    "sha256": "122f3a9fe514513809fe82ee45cbafddc6994967d10e691559f611ba3300a17a",
+    "modalities": [
+      "text"
+    ]
+  },
+  "03_Social_Interaction_task_4_chat_thread_consolidation": {
+    "sha256": "e9de5132e6c05856fdc4ae46d9f7353472309bbce3b9097c8cef520422c2b81a",
+    "modalities": [
+      "text"
+    ]
+  },
+  "01_Productivity_Flow_task_3_bibtex": {
+    "sha256": "290e21b5f2e328bb3199508b102b63ec99c7bef28a6e8dd17bcb3f997b9b5a0a",
+    "modalities": [
+      "text"
+    ]
+  },
+  "04_Search_Retrieval_task_4_efficient_search": {
+    "sha256": "cdd9b2bcb271822a0a641128f2c7b58f5cbd22d1601fc534c8cb8fbdceeaea7a",
+    "modalities": [
+      "text"
+    ]
+  },
+  "03_Social_Interaction_task_3_chat_multi_step_reasoning": {
+    "sha256": "70ec567670abf2499f8c5633284a21d1fffe0c5114fb8ecd77abe50fb55f077d",
+    "modalities": [
+      "text"
+    ]
+  },
+  "01_Productivity_Flow_task_1_arxiv_digest": {
+    "sha256": "56e9e781134b2196098d242b19eb13cb37b2a2653f101e074e23c53517ec5d4a",
+    "modalities": [
+      "text"
+    ]
+  },
+  "04_Search_Retrieval_task_11_fuzzy_repo_search": {
+    "sha256": "d0eb0c81329e3290ff376212212d72dbeda08494f9bf68224c9017abf5005ef5",
+    "modalities": [
+      "text"
+    ]
+  },
+  "03_Social_Interaction_task_2_chat_action_extraction": {
+    "sha256": "e88831057341a37e49a98956ae6697dd2ce1e288413671ad10f17ac8f5685774",
+    "modalities": [
+      "text"
+    ]
+  },
+  "01_Productivity_Flow_task_6_calendar_scheduling": {
+    "sha256": "cde8665dfd789e8fe8a4e0ff48f39d844332de2b42bee185bb206f1fba403747",
+    "modalities": [
+      "text"
+    ]
+  }
+}
