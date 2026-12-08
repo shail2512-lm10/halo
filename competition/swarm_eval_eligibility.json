@@ -1,0 +1,134 @@
+{
+  "gaia2": {
+    "harness_revision": "a9fd2edccb4bc7e22fbf45c8482a5fef30a2a5a4",
+    "tasks": {
+      "adaptability/scenario_universe_21_1qgjj6/1": "adaptability",
+      "adaptability/scenario_universe_21_2frnen/1": "adaptability",
+      "adaptability/scenario_universe_21_44vlco/1": "adaptability",
+      "ambiguity/scenario_universe_21_1juxxq/1": "ambiguity",
+      "ambiguity/scenario_universe_21_2edv2p/1": "ambiguity",
+      "execution/scenario_universe_21_2m6akl/1": "execution",
+      "execution/scenario_universe_21_3c1x8i/1": "execution",
+      "execution/scenario_universe_21_7fvkoi/1": "execution",
+      "search/scenario_universe_21_1afh09/1": "search",
+      "search/scenario_universe_21_5bftlu/1": "search",
+      "search/scenario_universe_21_7zrdq1/1": "search",
+      "time/scenario_universe_21_0obld3/1": "time",
+      "time/scenario_universe_21_30dro5/1": "time",
+      "time/scenario_universe_21_60zi6g/1": "time"
+    }
+  },
+  "livecodebench-pro": {
+    "harness_revision": "d614eef4f95b3654bf0758c64e1194b2575850b8",
+    "tasks": {
+      "codeforces:1983A": "A",
+      "codeforces:1983B": "B",
+      "codeforces:1983C": "C",
+      "codeforces:1983D": "D",
+      "codeforces:1988A": "A",
+      "codeforces:1988B": "B",
+      "codeforces:1988C": "C",
+      "codeforces:1988D": "D",
+      "codeforces:1990A": "A",
+      "codeforces:1990B": "B",
+      "codeforces:1990C": "C",
+      "codeforces:1990D": "D"
+    }
+  },
+  "scicode": {
+    "harness_revision": "e3158ea011d4235245a547460d3688d7ccbf9900",
+    "tasks": {
+      "12": "computational physics",
+      "13": "computational physics",
+      "14": "optics",
+      "15": "computational physics",
+      "16": "numerical linear algebra",
+      "17": "computational engineering",
+      "18": "computational engineering",
+      "19": "statistics and information",
+      "2": "optics",
+      "23": "statistics and information",
+      "24": "computational engineering",
+      "28": "optics",
+      "29": "numerical linear algebra",
+      "3": "numerical linear algebra",
+      "31": "statistics and information"
+    }
+  },
+  "swe-bench-pro": {
+    "harness_revision": "66f92766bba642462d4bbe5479e83f91f9211862",
+    "tasks": {
+      "instance_NodeBB__NodeBB-00c70ce7b0541cfc94afe567921d7668cdc8f4ac-vnan": "forum application",
+      "instance_NodeBB__NodeBB-05f2236193f407cf8e2072757fbd6bb170bc13f0-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e": "forum application",
+      "instance_NodeBB__NodeBB-0f788b8eaa4bba3c142d171fd941d015c53b65fc-v0ec6d6c2baf3cb4797482ce4829bc25cd5716649": "forum application",
+      "instance_NodeBB__NodeBB-397835a05a8e2897324e566b41c5e616e172b4af-v89631a1cdb318276acb48860c5d78077211397c6": "forum application",
+      "instance_NodeBB__NodeBB-4327a09d76f10a79109da9d91c22120428d3bdb9-vnan": "forum application",
+      "instance_ansible__ansible-0ea40e09d1b35bcb69ff4d9cecf3d0defa4b36e8-v30a923fb5c164d6cd18280c02422f75e611e8fb2": "automation tooling",
+      "instance_ansible__ansible-106909db8b730480615f4a33de0eb5b710944e78-v0f01c69f1e2528b935359cfe578530722bca2c59": "automation tooling",
+      "instance_ansible__ansible-12734fa21c08a0ce8c84e533abdc560db2eb1955-v7eee2454f617569fd6889f2211f75bc02a35f9f8": "automation tooling",
+      "instance_ansible__ansible-185d41031660a676c43fbb781cd1335902024bfe-vba6da65a0f3baefda7a058ebbd0a8dcafb8512f5": "automation tooling",
+      "instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan": "messaging interface",
+      "instance_element-hq__element-web-18c03daa865d3c5b10e52b669cd50be34c67b2e5-vnan": "messaging interface",
+      "instance_element-hq__element-web-27139ca68eb075a4438c18fca184887002a4ffbc-vnan": "messaging interface",
+      "instance_element-hq__element-web-33e8edb3d508d6eefb354819ca693b7accc695e7": "messaging interface",
+      "instance_qutebrowser__qutebrowser-0aa57e4f7243024fa4bba8853306691b5dbd77b3-v5149fcda2a9a6fe1d35dfed1bade1444a11ef271": "browser interface",
+      "instance_qutebrowser__qutebrowser-0b621cb0ce2b54d3f93d8d41d8ff4257888a87e5-v2ef375ac784985212b1805e1d0431dc8f1b3c171": "browser interface",
+      "instance_qutebrowser__qutebrowser-0d2afd58f3d0e34af21cee7d8a3fc9d855594e9f-vnan": "browser interface",
+      "instance_qutebrowser__qutebrowser-0fc6d1109d041c69a68a896db87cf1b8c194cef7-v2ef375ac784985212b1805e1d0431dc8f1b3c171": "browser interface"
+    }
+  },
+  "swe-bench-verified": {
+    "harness_revision": "02e7a74ffd0b707aab73d203fe87bdc7c76afc8e",
+    "tasks": {
+      "astropy__astropy-12907": "scientific Python",
+      "astropy__astropy-13033": "scientific Python",
+      "astropy__astropy-13236": "scientific Python",
+      "matplotlib__matplotlib-13989": "visualization",
+      "matplotlib__matplotlib-14623": "visualization",
+      "matplotlib__matplotlib-20676": "visualization",
+      "pydata__xarray-3095": "scientific Python",
+      "pydata__xarray-3151": "scientific Python",
+      "pydata__xarray-3305": "scientific Python",
+      "pytest-dev__pytest-10051": "testing tools",
+      "pytest-dev__pytest-10081": "testing tools",
+      "pytest-dev__pytest-10356": "testing tools",
+      "sphinx-doc__sphinx-10323": "documentation",
+      "sphinx-doc__sphinx-10435": "documentation",
+      "sphinx-doc__sphinx-10449": "documentation"
+    }
+  },
+  "terminal-bench-2.1": {
+    "harness_revision": "a05affba3e7ac7720a5b7244f73f3989a39b27b0",
+    "tasks": {
+      "adaptive-rejection-sampler": "numerical computation",
+      "bn-fit-modify": "numerical computation",
+      "build-cython-ext": "build tooling",
+      "build-pov-ray": "build tooling",
+      "cancel-async-tasks": "workflows",
+      "circuit-fibsqrt": "numerical computation",
+      "cobol-modernization": "data and artifacts",
+      "compile-compcert": "build tooling",
+      "constraints-scheduling": "workflows",
+      "count-dataset-tokens": "data and artifacts",
+      "merge-diff-arc-agi-task": "data and artifacts",
+      "train-fasttext": "workflows"
+    }
+  },
+  "wildclawbench": {
+    "harness_revision": "3d22dcf20b2cba1b56f2784cc0265ef566ef6402",
+    "tasks": {
+      "01_Productivity_Flow_task_10_pdf_digest": "productivity",
+      "01_Productivity_Flow_task_1_arxiv_digest": "productivity",
+      "01_Productivity_Flow_task_3_bibtex": "productivity",
+      "01_Productivity_Flow_task_6_calendar_scheduling": "productivity",
+      "03_Social_Interaction_task_1_meeting_negotiation": "simulated social tools",
+      "03_Social_Interaction_task_2_chat_action_extraction": "simulated social tools",
+      "03_Social_Interaction_task_3_chat_multi_step_reasoning": "simulated social tools",
+      "03_Social_Interaction_task_4_chat_thread_consolidation": "simulated social tools",
+      "04_Search_Retrieval_task_10_tomllib_trace": "retrieval",
+      "04_Search_Retrieval_task_11_fuzzy_repo_search": "retrieval",
+      "04_Search_Retrieval_task_3_constraint_search": "retrieval",
+      "04_Search_Retrieval_task_4_efficient_search": "retrieval"
+    }
+  }
+}

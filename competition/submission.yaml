@@ -31,10 +31,10 @@ track: "ft-meta"
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Six-family swarm post-training for Muse Glimmer"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "Train Muse Glimmer with independent explorers and a reviewer across six task families. Compare the base and trained models in solo and swarm workflows at the same generation budget."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -107,7 +107,7 @@ finetune:
   recipe: ""            # path of the Halo config you trained with
   command: ""           # the training command you ran. Its seed goes in result.seed.
   dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
+  dataset_code: "competition/swarm_mixed_data.py" # path of the code that generated it
   generated_with: []    # models that generated the data, each as "<service>: <model>"
   eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
   eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
@@ -155,13 +155,22 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
+artifacts:
+  - "competition/swarm_data_evaluation.json"
+  - "competition/swarm_data_provenance.json.gz"
+  - "competition/swarm_data_mixed_provenance.json"
+  - "competition/swarm_data_mixed_training_references.json"
+  - "competition/swarm_data_mixed_development_references.json"
+  - "competition/swarm_eval_subsets.json"
 agents:
   - {name: "Codex", model: "gpt-6.2-astra"}          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+notes: "The mixed dataset passed reference checks. The pilot, full training, and held-out scores are pending."
+limitations: "Supplemental scores use a frozen subset of each suite. Gaia2 and WildClawBench require a separate evaluation host with their official runtimes and judge credentials."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
 extra:
   model: "meta-models/Muse-Glimmer-30B"           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+  model_revision: "1297fd7dfeac4598948a5d15886968435c81c2b7"
+  training_tasks: "144"
+  development_tasks: "36"

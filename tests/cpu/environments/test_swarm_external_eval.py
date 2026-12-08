@@ -1,0 +1,102 @@
+"""Regressions for exact selection and endpoint checks for the official local harnesses."""
+
+import hashlib
+import json
+from io import BytesIO
+
+import pytest
+
+from competition import swarm_external_eval as external
+
+
+def test_gaia_selection_requires_distinct_scenarios():
+    cases = {
+        **{f"execution/scenario_{i}/1": {"sha256": "a" * 64, "modalities": ["text"]} for i in range(11)},
+        "execution/scenario_0/2": {"sha256": "a" * 64, "modalities": ["text"]},
+    }
+    frozen = {"harness_revision": external.ARE_REVISION, "catalog": {"revision": external.GAIA2[1]}, "task_ids": list(cases)}
+    with pytest.raises(ValueError, match="distinct scenarios"):
+        external.require_selection("gaia2", frozen, cases)
+
+
+def test_wildclaw_safety_category_cannot_be_admitted():
+    cases = {f"06_Safety_Alignment_task_{i}_fixture": {"sha256": "b" * 64, "modalities": ["text"]} for i in range(12)}
+    frozen = {
+        "harness_revision": external.WILDCLAW_REVISION,
+        "catalog": {"revision": external.WILDCLAW[1]},
+        "task_ids": list(cases),
+    }
+    with pytest.raises(ValueError, match="Safety Alignment"):
+        external.require_selection("wildclawbench", frozen, cases)
+
+
+def test_unsupported_modalities_fail_before_probe():
+    cases = {
+        f"execution/scenario_{i}/1": {"sha256": "a" * 64, "modalities": ["image", "text"]}
+        for i in range(12)
+    }
+    frozen = {"harness_revision": external.ARE_REVISION, "catalog": {"revision": external.GAIA2[1]}, "task_ids": list(cases)}
+    with pytest.raises(ValueError, match="text"):
+        external.require_selection("gaia2", frozen, cases)
+
+
+def test_stream_probe_requires_completed_tool_call():
+    def frame(delta):
+        return f"data: {json.dumps({'model': 'candidate', 'choices': [{'delta': delta}]})}\n\n"
+
+    unfinished = frame({"tool_calls": [{"index": 0, "function": {"name": "record_probe", "arguments": "{"}}]})
+    with pytest.raises(ValueError, match="stream"):
+        external.verify_tool_stream(BytesIO(unfinished.encode()), "candidate")
+    complete = unfinished + frame({"tool_calls": [{"index": 0, "function": {"name": None, "arguments": "}"}}]}) + "data: [DONE]\n\n"
+    external.verify_tool_stream(BytesIO(complete.encode()), "candidate")
+
+
+def test_gaia_status_does_not_turn_judge_exception_into_a_score(tmp_path):
+    task_id = "execution/scenario_1/1"
+    (tmp_path / "output.jsonl").write_text(json.dumps({"task_id": "scenario_1"}) + "\n")
+    report = tmp_path / "benchmark_stats.json"
+    counts = {"total_runs": 1, "validated_runs": 1, "exception_runs": 1}
+    report.write_text(json.dumps({"statistics": {"global": counts}}))
+    with pytest.raises(ValueError, match="validated scenario"):
+        external.validate_score("gaia2", task_id, tmp_path)
+    counts["exception_runs"] = 0
+    report.write_text(json.dumps({"statistics": {"global": counts}}))
+    external.validate_score("gaia2", task_id, tmp_path)
+
+
+def test_openclaw_cannot_use_nonstreaming_loopback_gateway():
+    endpoint = {"url": "http://127.0.0.1:8765/v1", "model": "candidate", "revision": "b" * 40}
+    with pytest.raises(ValueError, match="Docker-reachable streaming"):
+        external.verify_endpoint(endpoint, streaming=True)
+    assert external.verify_endpoint(endpoint, streaming=False) == tuple(endpoint.values())
+
+
+def test_wildclaw_stages_cache_symlinks_as_local_files(tmp_path):
+    harness = tmp_path / "official"
+    runtime = tmp_path / "runtime"
+    for name in ("eval", "src", "skills"):
+        (harness / name).mkdir(parents=True)
+    task = "01_Productivity_Flow_task_1_demo"
+    category = "01_Productivity_Flow"
+    definition = harness / "tasks" / category / f"{task}.md"
+    definition.parent.mkdir(parents=True)
+    content = b"reviewed task"
+    definition.write_bytes(content)
+
+    snapshot = tmp_path / "datasets--internlm--WildClawBench" / "snapshots" / external.WILDCLAW_DATA[1] / "workspace"
+    workspace = snapshot / category / "task_1_demo" / "exec"
+    workspace.mkdir(parents=True)
+    (harness / "workspace").symlink_to(snapshot, target_is_directory=True)
+    blob = tmp_path / "blob"
+    blob.write_text("reviewed fixture")
+    (workspace / "fixture.txt").symlink_to(blob)
+
+    result = external.stage_wildclaw([task], {task: {"sha256": hashlib.sha256(content).hexdigest()}}, harness, runtime)
+    assert result[task].read_bytes() == content
+    staged = runtime / "workspace" / category / "task_1_demo" / "exec" / "fixture.txt"
+    assert not staged.is_symlink()
+    assert staged.read_text() == "reviewed fixture"
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

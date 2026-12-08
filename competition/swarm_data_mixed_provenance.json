@@ -1,0 +1,47 @@
+{
+  "authored_sha256": "6dd882b6386cb931bfd650c848bce72eaf0e49296f6c687123d7b4d35edcee8c",
+  "catalogs": {
+    "gaia2": {
+      "problems": 961,
+      "revision": "78ea3bdbdeec2bdcd6afa5420915d8a22f23ed99",
+      "sha256": "44a09be7bd3def1a2ba027784dad77e9ae695b20329da5a79ff585d261dc6c9b"
+    },
+    "livecodebench-pro": {
+      "problems": 864,
+      "revision": "adebffce047dddb7768a86bace6aea4f7425e3bc",
+      "sha256": "09c2be36c0e31b93dbcc93af57cfff0da98695a5765a102fda41e3028c5a3cf3"
+    },
+    "scicode": {
+      "problems": 421,
+      "revision": "4510f6a6aa27c43fad7b43da2c59602a86e88480",
+      "sha256": "f49c0d56fe32b020fe6b969b26b28daace648088534a1948381cc987d6642e3b"
+    },
+    "swe-bench-pro": {
+      "problems": 642,
+      "revision": "2d52cb3df914a3fcf80c7f66738b3a88ae37fc50",
+      "sha256": "9b7bd55e5c2f370d38bdfd36f1a00abb0ad813a449e7747aa081952a1149f561"
+    },
+    "swe-bench-verified": {
+      "problems": 500,
+      "revision": "78f471bf655a3137b2e8a75af1501690ec009ec3",
+      "sha256": "fd35b86790ceb162cdddb8da211b6d17001011446f816550830801f628b816c5"
+    },
+    "terminal-bench-2.1": {
+      "problems": 89,
+      "revision": "12b7565679ce5006230b820666353673a133db93",
+      "sha256": "a209663aaf27a68fd45528cc7152a0734ce511fd798cfe766ad836ecb98489dc"
+    },
+    "wildclawbench": {
+      "problems": 60,
+      "revision": "c880033a1bd4023ffe0175bb2983b46719a7e36b",
+      "sha256": "16327504fb3774f6bb9a90f14c1fb634bc70264292d80884c6111867579aa89c"
+    }
+  },
+  "contest_preflight_sha256": "34e73d9c7a380ca6c75d7b3faee6f84c94698337e419fc25907f96b5ce450f3f",
+  "files": {
+    "train.jsonl": "e616d3793f19aa7781b19900d78fe2fd0eee902c812818dcaa2bda55811c60e1",
+    "train.private.jsonl": "782c13d03256d63255bbeeed9064f0a3e2e8a209c7f7d77b50eaae04da728c62",
+    "valid.jsonl": "4139d17d44579b27febbe21a19b8bc6feee7e0771dc342d09cc99aa7c3094a05",
+    "valid.private.jsonl": "c5df663d8a3d92bab1d2c36ae0ed75c737bfeb8b6a8e9d91640ae758f935ae8b"
+  }
+}

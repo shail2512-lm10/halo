@@ -1,0 +1,209 @@
+{
+  "seed": 42,
+  "suites": {
+    "gaia2": {
+      "catalog": {
+        "problems": 961,
+        "revision": "78ea3bdbdeec2bdcd6afa5420915d8a22f23ed99",
+        "sha256": "44a09be7bd3def1a2ba027784dad77e9ae695b20329da5a79ff585d261dc6c9b"
+      },
+      "counts": {
+        "adaptability": 3,
+        "ambiguity": 2,
+        "execution": 2,
+        "search": 2,
+        "time": 3
+      },
+      "eligible_tasks": 14,
+      "harness_revision": "a9fd2edccb4bc7e22fbf45c8482a5fef30a2a5a4",
+      "task_ids": [
+        "ambiguity/scenario_universe_21_1juxxq/1",
+        "adaptability/scenario_universe_21_2frnen/1",
+        "time/scenario_universe_21_30dro5/1",
+        "execution/scenario_universe_21_3c1x8i/1",
+        "search/scenario_universe_21_7zrdq1/1",
+        "ambiguity/scenario_universe_21_2edv2p/1",
+        "adaptability/scenario_universe_21_1qgjj6/1",
+        "time/scenario_universe_21_0obld3/1",
+        "execution/scenario_universe_21_7fvkoi/1",
+        "search/scenario_universe_21_1afh09/1",
+        "adaptability/scenario_universe_21_44vlco/1",
+        "time/scenario_universe_21_60zi6g/1"
+      ]
+    },
+    "livecodebench-pro": {
+      "catalog": {
+        "problems": 864,
+        "revision": "adebffce047dddb7768a86bace6aea4f7425e3bc",
+        "sha256": "09c2be36c0e31b93dbcc93af57cfff0da98695a5765a102fda41e3028c5a3cf3"
+      },
+      "counts": {
+        "A": 3,
+        "B": 3,
+        "C": 3,
+        "D": 3
+      },
+      "eligible_tasks": 12,
+      "harness_revision": "d614eef4f95b3654bf0758c64e1194b2575850b8",
+      "task_ids": [
+        "codeforces:1988D",
+        "codeforces:1983A",
+        "codeforces:1983B",
+        "codeforces:1990C",
+        "codeforces:1983D",
+        "codeforces:1990A",
+        "codeforces:1988B",
+        "codeforces:1988C",
+        "codeforces:1990D",
+        "codeforces:1988A",
+        "codeforces:1990B",
+        "codeforces:1983C"
+      ]
+    },
+    "scicode": {
+      "catalog": {
+        "problems": 421,
+        "revision": "4510f6a6aa27c43fad7b43da2c59602a86e88480",
+        "sha256": "f49c0d56fe32b020fe6b969b26b28daace648088534a1948381cc987d6642e3b"
+      },
+      "counts": {
+        "computational engineering": 3,
+        "computational physics": 2,
+        "numerical linear algebra": 2,
+        "optics": 3,
+        "statistics and information": 2
+      },
+      "eligible_tasks": 15,
+      "harness_revision": "e3158ea011d4235245a547460d3688d7ccbf9900",
+      "task_ids": [
+        "24",
+        "14",
+        "19",
+        "12",
+        "16",
+        "17",
+        "2",
+        "23",
+        "15",
+        "3",
+        "18",
+        "28"
+      ]
+    },
+    "swe-bench-pro": {
+      "catalog": {
+        "problems": 642,
+        "revision": "2d52cb3df914a3fcf80c7f66738b3a88ae37fc50",
+        "sha256": "9b7bd55e5c2f370d38bdfd36f1a00abb0ad813a449e7747aa081952a1149f561"
+      },
+      "counts": {
+        "automation tooling": 3,
+        "browser interface": 3,
+        "forum application": 3,
+        "messaging interface": 3
+      },
+      "eligible_tasks": 17,
+      "harness_revision": "66f92766bba642462d4bbe5479e83f91f9211862",
+      "task_ids": [
+        "instance_qutebrowser__qutebrowser-0fc6d1109d041c69a68a896db87cf1b8c194cef7-v2ef375ac784985212b1805e1d0431dc8f1b3c171",
+        "instance_element-hq__element-web-27139ca68eb075a4438c18fca184887002a4ffbc-vnan",
+        "instance_ansible__ansible-106909db8b730480615f4a33de0eb5b710944e78-v0f01c69f1e2528b935359cfe578530722bca2c59",
+        "instance_NodeBB__NodeBB-00c70ce7b0541cfc94afe567921d7668cdc8f4ac-vnan",
+        "instance_qutebrowser__qutebrowser-0b621cb0ce2b54d3f93d8d41d8ff4257888a87e5-v2ef375ac784985212b1805e1d0431dc8f1b3c171",
+        "instance_element-hq__element-web-33e8edb3d508d6eefb354819ca693b7accc695e7",
+        "instance_ansible__ansible-185d41031660a676c43fbb781cd1335902024bfe-vba6da65a0f3baefda7a058ebbd0a8dcafb8512f5",
+        "instance_NodeBB__NodeBB-0f788b8eaa4bba3c142d171fd941d015c53b65fc-v0ec6d6c2baf3cb4797482ce4829bc25cd5716649",
+        "instance_qutebrowser__qutebrowser-0d2afd58f3d0e34af21cee7d8a3fc9d855594e9f-vnan",
+        "instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan",
+        "instance_ansible__ansible-0ea40e09d1b35bcb69ff4d9cecf3d0defa4b36e8-v30a923fb5c164d6cd18280c02422f75e611e8fb2",
+        "instance_NodeBB__NodeBB-4327a09d76f10a79109da9d91c22120428d3bdb9-vnan"
+      ]
+    },
+    "swe-bench-verified": {
+      "catalog": {
+        "problems": 500,
+        "revision": "78f471bf655a3137b2e8a75af1501690ec009ec3",
+        "sha256": "fd35b86790ceb162cdddb8da211b6d17001011446f816550830801f628b816c5"
+      },
+      "counts": {
+        "documentation": 3,
+        "scientific Python": 3,
+        "testing tools": 3,
+        "visualization": 3
+      },
+      "eligible_tasks": 15,
+      "harness_revision": "02e7a74ffd0b707aab73d203fe87bdc7c76afc8e",
+      "task_ids": [
+        "astropy__astropy-12907",
+        "sphinx-doc__sphinx-10323",
+        "pytest-dev__pytest-10081",
+        "matplotlib__matplotlib-20676",
+        "pydata__xarray-3151",
+        "sphinx-doc__sphinx-10449",
+        "pytest-dev__pytest-10051",
+        "matplotlib__matplotlib-13989",
+        "astropy__astropy-13236",
+        "sphinx-doc__sphinx-10435",
+        "pytest-dev__pytest-10356",
+        "matplotlib__matplotlib-14623"
+      ]
+    },
+    "terminal-bench-2.1": {
+      "catalog": {
+        "problems": 89,
+        "revision": "12b7565679ce5006230b820666353673a133db93",
+        "sha256": "a209663aaf27a68fd45528cc7152a0734ce511fd798cfe766ad836ecb98489dc"
+      },
+      "counts": {
+        "build tooling": 3,
+        "data and artifacts": 3,
+        "numerical computation": 3,
+        "workflows": 3
+      },
+      "eligible_tasks": 12,
+      "harness_revision": "a05affba3e7ac7720a5b7244f73f3989a39b27b0",
+      "task_ids": [
+        "merge-diff-arc-agi-task",
+        "train-fasttext",
+        "build-cython-ext",
+        "adaptive-rejection-sampler",
+        "cobol-modernization",
+        "cancel-async-tasks",
+        "compile-compcert",
+        "bn-fit-modify",
+        "count-dataset-tokens",
+        "constraints-scheduling",
+        "build-pov-ray",
+        "circuit-fibsqrt"
+      ]
+    },
+    "wildclawbench": {
+      "catalog": {
+        "problems": 60,
+        "revision": "c880033a1bd4023ffe0175bb2983b46719a7e36b",
+        "sha256": "16327504fb3774f6bb9a90f14c1fb634bc70264292d80884c6111867579aa89c"
+      },
+      "counts": {
+        "productivity": 4,
+        "retrieval": 4,
+        "simulated social tools": 4
+      },
+      "eligible_tasks": 12,
+      "harness_revision": "3d22dcf20b2cba1b56f2784cc0265ef566ef6402",
+      "task_ids": [
+        "04_Search_Retrieval_task_10_tomllib_trace",
+        "03_Social_Interaction_task_1_meeting_negotiation",
+        "01_Productivity_Flow_task_10_pdf_digest",
+        "04_Search_Retrieval_task_3_constraint_search",
+        "03_Social_Interaction_task_4_chat_thread_consolidation",
+        "01_Productivity_Flow_task_3_bibtex",
+        "04_Search_Retrieval_task_4_efficient_search",
+        "03_Social_Interaction_task_3_chat_multi_step_reasoning",
+        "01_Productivity_Flow_task_1_arxiv_digest",
+        "04_Search_Retrieval_task_11_fuzzy_repo_search",
+        "03_Social_Interaction_task_2_chat_action_extraction",
+        "01_Productivity_Flow_task_6_calendar_scheduling"
+      ]
+    }
+  }
+}

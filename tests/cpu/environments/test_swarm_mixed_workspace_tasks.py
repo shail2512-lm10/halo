@@ -1,0 +1,80 @@
+"""Authored workspaces have disjoint statements and reproducible reference state."""
+
+from collections import Counter
+from pathlib import PurePosixPath
+
+import pytest
+
+from competition.swarm_data_selection import StatementIndex, _words
+from competition.swarm_mixed_workspace_tasks import authored_workspaces
+
+
+def test_authored_workspaces_are_disjoint_and_match_split_budget():
+    counts = Counter()
+    identifiers = set()
+    statements = StatementIndex()
+    for record in authored_workspaces():
+        public, private = record["public"], record["private"]
+        identifier = public["problem_id"]
+        assert identifier == private["problem_id"]
+        assert identifier not in identifiers
+        identifiers.add(identifier)
+
+        counts[record["split"], public["family"]] += 1
+        words = _words(public["statement"])
+        assert not statements.match(words), identifier
+        statements.add(identifier, words, compare_near=True)
+
+        fixture, rubric = public["workspace"], private["workspace"]
+        original, reference = fixture["files"], private["reference_files"]
+        assert set(reference) <= set(fixture["writable"])
+        assert original | reference != original
+
+        for name in original | reference:
+            path = PurePosixPath(name)
+            assert not path.is_absolute() and ".." not in path.parts and path.as_posix() == name
+
+        if public["family"] == "repository":
+            assert set(rubric["dependencies"]) <= set(original)
+            assert rubric["entrypoint"] in reference
+            assert len(rubric["stdin_tests"]) >= 3
+        else:
+            assert rubric["files"] == reference
+
+    assert counts == {
+        (split, family): size
+        for split, size in (("train", 24), ("valid", 6))
+        for family in ("repository", "terminal", "service", "artifact")
+    }
+
+
+def test_service_clocks_have_exact_target_with_only_scheduled_writes():
+    clock_records = []
+    for record in authored_workspaces():
+        public = record["public"]
+        if public["family"] != "service":
+            continue
+        fixture = public["workspace"]
+        assert fixture["tools"] == (
+            ["list_files", "read_file", "advance_time"]
+            if "schedule" in fixture
+            else ["list_files", "read_file", "write_file"]
+        )
+        if "schedule" not in fixture:
+            continue
+
+        clock_records.append(record["split"])
+        reference = record["private"]["reference_files"]
+        due, future = fixture["schedule"]
+        assert 0 < due["at"] == future["at"] - 1
+        assert set(fixture["writable"]) == {due["path"], future["path"]}
+        assert due["content"] == reference[due["path"]]
+        assert due["content"] != fixture["files"][due["path"]]
+        assert future["content"] != reference[future["path"]]
+        assert fixture["files"][future["path"]] == reference[future["path"]]
+
+    assert Counter(clock_records) == {"train": 2, "valid": 1}
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

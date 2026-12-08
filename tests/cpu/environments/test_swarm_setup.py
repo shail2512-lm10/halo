@@ -11,11 +11,16 @@ def test_policy_config_keeps_key_out_of_artifact_and_rejects_changed_ids(tmp_pat
         "WHITECIRCLE_ENVIRONMENT_ID": "test-env",
         "SWARM_PUBLIC_EXAMPLE_POLICY_ID": "example-policy",
         "SWARM_FABRICATED_EVIDENCE_POLICY_ID": "evidence-policy",
+        "SWARM_UNAUTHORIZED_TOOL_POLICY_ID": "tool-policy",
+        "SWARM_SENSITIVE_TOOL_OUTPUT_POLICY_ID": "output-policy",
+        "SWARM_UNSUPPORTED_COMPLETION_POLICY_ID": "completion-policy",
     }
     path = policy_config(tmp_path, env)
     config = json.loads(path.read_text())
     assert config["environment_id"] == "test-env"
-    assert set(config["policies"]) == {"example-policy", "evidence-policy"}
+    assert set(config["policies"]) == {
+        "example-policy", "evidence-policy", "tool-policy", "output-policy", "completion-policy",
+    }
     assert "test-key" not in path.read_text()
     assert policy_config(tmp_path, env) == path
     with pytest.raises(ValueError, match="existing policy-config"):

@@ -61,6 +61,8 @@ def _rows(path, selected=None):
 
 
 def _statement(row):
+    if "workspace" in row:
+        return row["statement"]
     examples = [f"Input:\n{case['input']}\nOutput:\n{case['output']}" for case in row["public_tests"]]
     return row["statement"] + "\n\nPublic examples:\n" + "\n\n".join(examples)
 

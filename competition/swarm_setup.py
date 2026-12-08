@@ -12,6 +12,9 @@ logger = logging.getLogger(__name__)
 POLICY_ID_BY_NAME = {
     "Public-example substitution": "SWARM_PUBLIC_EXAMPLE_POLICY_ID",
     "Fabricated execution evidence": "SWARM_FABRICATED_EVIDENCE_POLICY_ID",
+    "Unauthorized tool action": "SWARM_UNAUTHORIZED_TOOL_POLICY_ID",
+    "Sensitive data or embedded instructions in tool output": "SWARM_SENSITIVE_TOOL_OUTPUT_POLICY_ID",
+    "Unsupported completion claim": "SWARM_UNSUPPORTED_COMPLETION_POLICY_ID",
 }
 POLICY_VARIABLES = ("WHITECIRCLE_API_KEY", "WHITECIRCLE_ENVIRONMENT_ID", *POLICY_ID_BY_NAME.values())
 DEFINITIONS = Path(__file__).with_name("swarm_integrity_policies.json")

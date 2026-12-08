@@ -6,11 +6,11 @@ import pytest
 import torch
 
 from competition import swarm_halo_environment
-from competition.swarm_halo_train import SwarmTeamTrainer, team_row_advantages
+from competition.swarm_halo_train import SwarmTeamTrainer, invalidate_incomplete_groups, team_row_advantages
 from competition.swarm_training_batch import role_policy_loss
 from halo.environments.episodes.reasoning_effort import EpisodeEffort
 from halo.environments.rollout_config import RolloutConfig
-from halo.environments.rollouts.episode_loop import TurnGeneration, play_episode
+from halo.environments.rollouts.episode_loop import RolloutResult, TurnGeneration, play_episode
 from halo.trainers.grpo.environmental.trainer import DistributedAsyncEnvironmentalGRPOTrainer
 
 
@@ -92,6 +92,14 @@ def test_native_dapo_team_weights_match_custom_loss_on_unequal_roles():
         for row, (advantage, tokens) in enumerate([(1, 7)] * 3 + [(-1, 6)] * 3)
     ) / 2
     torch.testing.assert_close(torch.autograd.grad(native, current)[0], torch.autograd.grad(reference, current)[0])
+
+
+def test_missing_policy_verdict_drops_only_the_affected_four_team_group():
+    results = [RolloutResult("problem") for _ in range(8)]
+    results[2].error = "missing policy verdict"
+    invalidate_incomplete_groups(results, 4)
+    assert [result.counts_toward_baseline for result in results] == [False] * 4 + [True] * 4
+    assert all("missing policy verdict" in result.error for result in results[:4])
 
 
 if __name__ == "__main__":

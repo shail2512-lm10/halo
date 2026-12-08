@@ -22,15 +22,16 @@ def test_native_training_uses_two_disjoint_replicas_and_releases_them_on_failure
         started.append((args, kwargs, process))
         return process
 
-    def wait_for_training(trainer, servers):
+    def wait_for_training(trainer, servers, *, deadline):
         assert trainer is started[2][2]
         assert servers == [item[2] for item in started[:2]]
+        assert deadline is None
         raise subprocess.CalledProcessError(1, started[2][0])
 
     monkeypatch.setenv("WHITECIRCLE_API_KEY", "local-test")
     monkeypatch.setattr(launcher.subprocess, "Popen", popen)
     monkeypatch.setattr(launcher, "_stop_process", stopped.append)
-    monkeypatch.setattr(launcher, "_wait_for_rollout_servers", lambda servers: probes.extend(servers))
+    monkeypatch.setattr(launcher, "_wait_for_rollout_servers", lambda servers, *, deadline: probes.extend(servers))
     monkeypatch.setattr(launcher, "_wait_for_training", wait_for_training)
     monkeypatch.setattr(launcher, "_prepare_server_python", lambda: None)
 

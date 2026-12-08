@@ -15,12 +15,11 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+The experiment post-trains Muse Glimmer across repository repair, terminal workflows, scientific coding, contest programming, simulated services, and artifact workflows. Each team has independent explorers and a reviewer. The task reward comes from the final program or state the reviewer submits. The held-out comparison uses the same generation budget for the team and the solo solver.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+All 144 training and 36 development references passed the isolated grader. The pilot, full training, and held-out scores are pending.
 
 ## How to reproduce
 
@@ -30,13 +29,15 @@ count, model, sequence length, batch size, seed, repeats. Then one line per meas
 
 <!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
 
+See the [private run commands](swarm-mixed-run.md) for data preparation, calibration, and the native pilot.
+
 ## What it builds on
 
 <!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+Supplemental scores use a frozen subset of each suite. Gaia2 and WildClawBench require separate official runtime and endpoint checks.
 
 ## Acknowledgment
 

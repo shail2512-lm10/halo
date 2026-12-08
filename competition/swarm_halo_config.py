@@ -8,10 +8,12 @@ from tempfile import NamedTemporaryFile
 import yaml
 
 from competition.swarm_calibration import require_frozen_calibration
+from competition.swarm_mixture import GROUPS_PER_STEP, schedule_problems
 from competition.swarm_pilot import _digest, _rows, _statement
+from competition.swarm_prompt_cache import TEMPLATE, prepare_prompt_cache
 from competition.swarm_reference import require_reference_preflight
+from competition.swarm_role_workspaces import WORKSPACE_FAMILIES, WORKSPACE_TURNS_PER_ROLE, RoleWorkspaces
 
-TEMPLATE = "jinja-templates/muse-glimmer/muse-glimmer-reasoning-effort.jinja"
 ROLLOUT_PORTS = (8000, 8001)
 NCCL_PORTS = (8743, 8744)
 TRAINER_RANKS = 4
@@ -33,7 +35,9 @@ def _json_lines(rows):
     return "".join(json.dumps(row, allow_nan=False, sort_keys=True) + "\n" for row in rows)
 
 
-def prepare_native_config(config, *, data, preflight, calibration, output, model, problems, steps=2, reviewer_tokens=4096):
+def prepare_native_config(
+    config, *, data, preflight, calibration, output, model, problems, steps=2, reviewer_tokens=4096, mixture=None,
+):
     """Pin checked training inputs and write a native config for four FSDP2 ranks."""
     config, data, preflight, calibration, output, model = map(Path, (config, data, preflight, calibration, output, model))
     problems = tuple(problems)
@@ -53,10 +57,16 @@ def prepare_native_config(config, *, data, preflight, calibration, output, model
     if not set(problems) <= verified:
         raise ValueError("all native swarm training problems must pass the matching reference preflight")
     private = _rows(private_path, set(problems))
+    tools = None
+    if any(public[problem].get("family") in WORKSPACE_FAMILIES for problem in problems):
+        tools = RoleWorkspaces().registry.to_openai_tools()
+    order = problems
+    if mixture is not None:
+        order = schedule_problems(mixture, {problem: public[problem]["family"] for problem in problems})
     inputs = output / "inputs"
     inputs.mkdir(parents=True, exist_ok=True)
     dataset, selected_public, selected_private = (inputs / name for name in ("train.jsonl", "public.jsonl", "private.jsonl"))
-    _record_input(dataset, _json_lines({"problem_id": problem, "prompt": _statement(public[problem])} for problem in problems))
+    _record_input(dataset, _json_lines({"problem_id": problem, "prompt": _statement(public[problem])} for problem in order))
     _record_input(selected_public, _json_lines(public[problem] for problem in problems))
     _record_input(selected_private, _json_lines(private[problem] for problem in problems))
     _record_input(inputs / "frozen.json", calibration.read_text())
@@ -64,7 +74,7 @@ def prepare_native_config(config, *, data, preflight, calibration, output, model
     settings = {
         "model_name_or_path": str(model), "model_name": str(model), "chat_template": TEMPLATE,
         "force_chat_template": True, "use_liger_kernel": False, "bf16": True,
-        "environment_type": "audited_coding_swarm", "max_turns": 3,
+        "environment_type": "audited_coding_swarm", "max_turns": 3 * (WORKSPACE_TURNS_PER_ROLE if tools else 1),
         "environment_kwargs": {
             "public_data_path": str(selected_public), "private_data_path": str(selected_private),
             "calibration_path": str(inputs / "frozen.json"), "audit_cache_dir": str(output / "audits"),
@@ -92,6 +102,17 @@ def prepare_native_config(config, *, data, preflight, calibration, output, model
         "max_steps": steps, "zero_gradient_round_limit": 2, "logging_steps": 1,
         "output_dir": str(output / "checkpoints"), "save_strategy": "steps", "save_steps": steps, "save_total_limit": 2,
     }
+    if mixture is not None:
+        steps = mixture["optimizer_steps"]
+        settings.update(
+            shuffle_dataset=False, max_steps=steps, save_steps=len(mixture["block"]) // GROUPS_PER_STEP,
+            save_total_limit=None,
+        )
+        _record_input(inputs / "mixture.json", json.dumps(mixture, allow_nan=False, sort_keys=True) + "\n")
+        cache = prepare_prompt_cache(model, {problem: public[problem] for problem in problems}, reviewer_tokens=reviewer_tokens)
+        cache_path = inputs / "prompt-cache.json"
+        _record_input(cache_path, json.dumps(cache, allow_nan=False, sort_keys=True) + "\n")
+        settings["environment_kwargs"]["prompt_cache_path"] = str(cache_path)
     config.parent.mkdir(parents=True, exist_ok=True)
     _record_input(config, yaml.safe_dump(settings, sort_keys=True))
     return config

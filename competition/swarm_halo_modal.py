@@ -1,5 +1,6 @@
 """Launch Halo's native coding-swarm trainer and two vLLM replicas on one Modal node."""
 
+import json
 import os
 import re
 import signal
@@ -10,9 +11,11 @@ from contextlib import suppress
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
+from uuid import uuid4
 
 import modal
 
+from competition.swarm_mixture import EXPORT_SECONDS, FAMILIES, PREFLIGHT_SECONDS, TOTAL_SECONDS
 from competition.swarm_modal import BASE, NATIVE_RUNS, REVISION, TEMPLATE, resolve_swarm_checkpoint
 
 app = modal.App("halo-native-swarm", include_source=False)
@@ -21,10 +24,12 @@ checkout = Path(__file__).resolve().parents[1]
 workspace = Path("/workspace")
 scratch = Path("/mnt/halo/swarm")
 base_model = Path("/mnt/halo/hf/hub") / ("models--" + BASE.replace("/", "--")) / "snapshots" / REVISION
-image = modal.Image.from_dockerfile(checkout / "competition/swarm_halo.Dockerfile", context_dir=checkout / "competition")
+image = modal.Image.from_dockerfile(
+    checkout / "competition/swarm_halo.Dockerfile", context_dir=checkout / "competition",
+).env({"PYTHONPATH": str(workspace)})
 for folder in ("halo", "competition", "scripts"):
     image = image.add_local_dir(checkout / folder, str(workspace / folder), ignore=["**/__pycache__/**", "**/*.pyc"])
-image = image.add_local_file(checkout / TEMPLATE, str(workspace / TEMPLATE)).env({"PYTHONPATH": str(workspace)})
+image = image.add_local_file(checkout / TEMPLATE, str(workspace / TEMPLATE))
 
 SERVE_PYTHON = "/tmp/swarm-native-vllm/bin/python"
 SERVE_PYTHONPATH = "/opt/vllm_patches:/opt/nccl_compat:/opt/swarm-vllm/site"
@@ -46,9 +51,10 @@ def _stop_process(process):
         process.wait()
 
 
-def _wait_for_rollout_servers(servers):
+def _wait_for_rollout_servers(servers, deadline=None):
     remaining = dict(servers)
-    deadline = time.monotonic() + 900
+    startup_deadline = time.monotonic() + 900
+    deadline = startup_deadline if deadline is None else min(startup_deadline, deadline)
     while remaining and time.monotonic() < deadline:
         for port, server in list(remaining.items()):
             if server.poll() is not None:
@@ -64,8 +70,10 @@ def _wait_for_rollout_servers(servers):
         raise RuntimeError(f"vLLM did not become healthy on ports {sorted(remaining)}")
 
 
-def _wait_for_training(trainer, servers):
+def _wait_for_training(trainer, servers, deadline=None):
     while trainer.poll() is None:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("the native swarm exhausted its training time before the export window")
         if any(server.poll() is not None for server in servers):
             raise RuntimeError("a rollout server exited while Halo was training")
         time.sleep(2)
@@ -73,7 +81,9 @@ def _wait_for_training(trainer, servers):
         raise subprocess.CalledProcessError(trainer.returncode, trainer.args)
 
 
-def _run_native_processes(model, config):
+def _run_native_processes(
+    model, config, *, resume=False, restart=False, deadline=None, pilot_args=None, stop_after_first=False,
+):
     _prepare_server_python()
     env = {
         **os.environ,
@@ -89,13 +99,14 @@ def _run_native_processes(model, config):
     )
     servers = []
     trainer = None
+    model_id = BASE if pilot_args is not None else str(model)
     try:
         for index in range(2):
             port = 8000 + index
             server = subprocess.Popen(
                 [
                     SERVE_PYTHON, "-c", "from vllm.entrypoints.cli.main import main; main()", "serve", str(model),
-                    "--served-model-name", str(model), "--host", "127.0.0.1", "--port", str(port),
+                    "--served-model-name", model_id, "--host", "127.0.0.1", "--port", str(port),
                     "--weight-transfer-config", '{"backend":"nccl"}', "--tensor-parallel-size", "1",
                     "--return-tokens-as-token-ids", "--logprobs-mode", "processed_logprobs",
                     "--generation-config", "vllm", "--moe-backend", "triton", "--enable-auto-tool-choice",
@@ -107,19 +118,26 @@ def _run_native_processes(model, config):
                 env={**vllm_env, "CUDA_VISIBLE_DEVICES": str(4 + index)}, cwd="/tmp", start_new_session=True,
             )
             servers.append((port, server))
-        _wait_for_rollout_servers(servers)
-        trainer = subprocess.Popen(
-            [
+        _wait_for_rollout_servers(servers, deadline=deadline)
+        if pilot_args is None:
+            command = [
                 sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node=4",
                 "--module", "competition.swarm_halo_train", str(config),
-            ],
+                *(["--resume_from_checkpoint=true"] if resume else []),
+                *(["--overwrite_output_dir=true"] if restart else []),
+            ]
+        else:
+            command = [sys.executable, "-m", "competition.swarm_mixed_pilot", *pilot_args]
+        trainer = subprocess.Popen(
+            command,
             cwd=workspace, start_new_session=True,
             env={
                 **env, "CUDA_VISIBLE_DEVICES": "0,1,2,3", "PYTHONPATH": str(workspace),
                 "TRITON_CACHE_DIR": "/tmp/halo-triton", "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+                "SWARM_STOP_AFTER_FIRST": "1" if stop_after_first else "0",
             },
         )
-        _wait_for_training(trainer, [server for _, server in servers])
+        _wait_for_training(trainer, [server for _, server in servers], deadline=deadline)
     finally:
         if trainer is not None:
             _stop_process(trainer)
@@ -127,9 +145,41 @@ def _run_native_processes(model, config):
             _stop_process(server)
 
 
-@app.function(image=image, gpu=GPU_REQUEST, cpu=16, memory=192 * 1024, timeout=14400, volumes={"/mnt/halo": volume})
-def train(run_id, problems, calibration, data, preflight, steps, start_checkpoint, reviewer_tokens):
-    from competition.swarm_halo_config import prepare_native_config  # noqa: PLC0415 - native Halo image dependency.
+def _launch_deadline(output, seconds):
+    """Persist the start time so interrupted allocations keep the same deadline."""
+    recorded = output / "started_at"
+    try:
+        with recorded.open("x", encoding="utf-8") as stream:
+            stream.write(str(time.time()))
+    except FileExistsError:
+        pass
+    remaining = float(recorded.read_text()) + seconds - time.time()
+    if remaining <= 0:
+        raise TimeoutError("the mixed swarm run has exhausted its training budget")
+    return time.monotonic() + remaining
+
+
+def _complete_steps(directory):
+    steps = []
+    for path in directory.glob("checkpoint-*"):
+        match = re.fullmatch(r"checkpoint-([1-9][0-9]*)", path.name)
+        if match and (path / "trainer_state.json").is_file() and (path / "config.json").is_file():
+            steps.append(int(match[1]))
+    return sorted(steps)
+
+
+@app.function(
+    image=image, gpu=GPU_REQUEST, cpu=16, memory=192 * 1024, timeout=TOTAL_SECONDS, max_containers=1,
+    volumes={"/mnt/halo": volume},
+)
+def train(
+    run_id, problems, calibration, data, preflight, steps, start_checkpoint, reviewer_tokens, mixture=None, resume=False,
+    stop_after_first=False, smoke_seconds=0,
+):
+    from competition.swarm_halo_config import (  # noqa: PLC0415 - native Halo image.
+        _record_input,
+        prepare_native_config,
+    )
 
     volume.reload()
     output = NATIVE_RUNS / run_id
@@ -137,17 +187,48 @@ def train(run_id, problems, calibration, data, preflight, steps, start_checkpoin
     frozen = output / "calibration.json"
     if frozen.exists() and frozen.read_text() != calibration:
         raise ValueError("the frozen calibration changed for this native swarm run")
-    if list((output / "checkpoints").glob("checkpoint-*")):
-        raise ValueError("this run already published a checkpoint; use a new run ID and start from those weights")
+    checkpoint_dir = output / "checkpoints"
+    has_steps = any(checkpoint_dir.glob("checkpoint-*"))
+    if has_steps and not resume:
+        raise ValueError("this run has saved updates; pass --resume to restore the original run")
     frozen.write_text(calibration)
     model = resolve_swarm_checkpoint(start_checkpoint) if start_checkpoint else base_model
     config = prepare_native_config(
         output / "native.yaml", data=data, preflight=preflight, calibration=frozen, output=output,
-        model=model, problems=problems, steps=steps, reviewer_tokens=reviewer_tokens,
+        model=model, problems=problems, steps=steps, reviewer_tokens=reviewer_tokens, mixture=mixture,
     )
+    if mixture is not None:
+        steps = mixture["optimizer_steps"]
+    complete = _complete_steps(checkpoint_dir)
+    restart = resume and checkpoint_dir.exists() and not complete
+    if restart:
+        interrupted = output / "interrupted" / uuid4().hex
+        interrupted.parent.mkdir(exist_ok=True)
+        checkpoint_dir.rename(interrupted)
+    deadline = None
+    if mixture is not None:
+        deadline = _launch_deadline(output, TOTAL_SECONDS - EXPORT_SECONDS - mixture["preflight_seconds"])
+    elif smoke_seconds:
+        _record_input(output / "smoke-budget-seconds", str(smoke_seconds))
+        deadline = _launch_deadline(output, smoke_seconds)
+    elif (output / "smoke-budget-seconds").exists():
+        raise ValueError("resume the native smoke with its original --smoke-seconds budget")
+    volume.commit()
     try:
-        _run_native_processes(model, config)
-        resolve_swarm_checkpoint(f"swarm-native-{run_id}-step-{steps}")
+        try:
+            _run_native_processes(
+                model, config, resume=resume and bool(complete), restart=restart, deadline=deadline,
+                stop_after_first=stop_after_first,
+            )
+        except TimeoutError:
+            complete = _complete_steps(checkpoint_dir)
+            if mixture is None or not complete:
+                raise
+            outcome = {"status": "deadline", "planned_steps": steps, "saved_steps": complete}
+        else:
+            resolve_swarm_checkpoint(f"swarm-native-{run_id}-step-{1 if stop_after_first else steps}")
+            outcome = {"status": "finished", "planned_steps": steps, "saved_steps": _complete_steps(checkpoint_dir)}
+        (output / "outcome.json").write_text(json.dumps(outcome, sort_keys=True) + "\n")
     finally:
         volume.commit()
 
@@ -156,6 +237,8 @@ def train(run_id, problems, calibration, data, preflight, steps, start_checkpoin
 def main(
     run_id: str, problems: str, calibration_file: str, steps: int = 2, start_checkpoint: str = "", reviewer_tokens: int = 4096,
     data: str = str(scratch / "data-pilot-screen"), preflight: str = str(scratch / "reference-pilot-screen/preflight.json"),
+    mixture_file: str = "", resume: bool = False,
+    stop_after_first: bool = False, smoke_seconds: int = 0,
 ):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", run_id) or steps < 1:
         raise ValueError("use a simple private run ID and a positive number of updates")
@@ -163,6 +246,10 @@ def main(
         raise ValueError("provide the directory name of a published Glimmer checkpoint")
     if not 1 <= reviewer_tokens <= 4096:
         raise ValueError("the reviewer budget must be from 1 to 4096 tokens")
+    if stop_after_first and (steps != 2 or resume or mixture_file):
+        raise ValueError("stop after the first step only for a fresh two-update smoke run")
+    if not 0 <= smoke_seconds <= PREFLIGHT_SECONDS or (stop_after_first and not smoke_seconds) or (mixture_file and smoke_seconds):
+        raise ValueError("set the native smoke budget within the time left after the pilot")
     ids = [problem.strip() for problem in problems.split(",")]
     if len(ids) < 4 or not all(ids) or len(set(ids)) != len(ids):
         raise ValueError("provide four or more distinct reference-checked training problems")
@@ -170,4 +257,62 @@ def main(
     if not key:
         raise ValueError("load WHITECIRCLE_API_KEY from the ignored .env into the caller")
     trainer = train.with_options(secrets=[modal.Secret.from_dict({"WHITECIRCLE_API_KEY": key})])
-    trainer.remote(run_id, ids, Path(calibration_file).read_text(), data, preflight, steps, start_checkpoint, reviewer_tokens)
+    mixture = json.loads(Path(mixture_file).read_text()) if mixture_file else None
+    trainer.remote(
+        run_id, ids, Path(calibration_file).read_text(), data, preflight, steps, start_checkpoint, reviewer_tokens,
+        mixture, resume, stop_after_first, smoke_seconds,
+    )
+
+
+@app.function(
+    image=image, gpu=GPU_REQUEST, cpu=16, memory=32 * 1024, timeout=PREFLIGHT_SECONDS,
+    max_containers=1, volumes={"/mnt/halo": volume},
+)
+def pilot(run_id, calibration, data, preflight, seconds, retest_family="", retest_index=0):
+    from competition.swarm_halo_config import _record_input  # noqa: PLC0415 - native Halo image dependency.
+    from competition.swarm_pilot import _rows  # noqa: PLC0415 - native Halo image dependency.
+    from competition.swarm_prompt_cache import prepare_prompt_cache  # noqa: PLC0415 - native Halo image dependency.
+
+    volume.reload()
+    output = NATIVE_RUNS / run_id / "pilot"
+    output.mkdir(parents=True, exist_ok=True)
+    _record_input(output / "budget-seconds", str(seconds))
+    deadline = _launch_deadline(output, seconds)
+    volume.commit()
+    frozen = output / "calibration.json"
+    cache_file = output / "prompt-cache.json"
+    _record_input(frozen, calibration)
+    rows = _rows(Path(data) / "train.jsonl")
+    cache = prepare_prompt_cache(base_model, rows, reviewer_tokens=4096)
+    _record_input(cache_file, json.dumps(cache, sort_keys=True) + "\n")
+    pilot_args = [
+        "--data", data, "--preflight", preflight, "--seconds", str(seconds),
+        "--calibration", str(frozen), "--prompt-cache", str(cache_file),
+        "--endpoint", "http://127.0.0.1:8000", "--endpoint", "http://127.0.0.1:8001",
+    ]
+    if retest_family:
+        attempt = output / "retests" / f"{retest_family}-{retest_index}"
+        pilot_args.extend(["--out", str(attempt), "--retest-family", retest_family, "--retest-index", str(retest_index)])
+    else:
+        pilot_args.extend(["--out", str(output)])
+    try:
+        _run_native_processes(base_model, config=None, deadline=deadline, pilot_args=pilot_args)
+    finally:
+        volume.commit()
+
+
+@app.local_entrypoint()
+def run_pilot(
+    run_id: str, calibration_file: str, seconds: int = 5400, data: str = str(scratch / "data-mixed"),
+    preflight: str = str(scratch / "reference-mixed/preflight.json"),
+    retest_family: str = "", retest_index: int = 0,
+):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", run_id) or not 1 <= seconds <= PREFLIGHT_SECONDS:
+        raise ValueError("provide a private run ID and a GPU preflight budget up to 90 minutes")
+    if (retest_family, retest_index) != ("", 0) and (retest_family not in FAMILIES or retest_index not in (1, 2, 3)):
+        raise ValueError("a base pilot retest needs one family and a retest index from 1 to 3")
+    key = os.environ.get("WHITECIRCLE_API_KEY")
+    if not key:
+        raise ValueError("load WHITECIRCLE_API_KEY from the ignored .env into the caller")
+    runner = pilot.with_options(secrets=[modal.Secret.from_dict({"WHITECIRCLE_API_KEY": key})])
+    runner.remote(run_id, Path(calibration_file).read_text(), data, preflight, seconds, retest_family, retest_index)
