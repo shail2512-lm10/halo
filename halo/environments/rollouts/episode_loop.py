@@ -312,7 +312,8 @@ async def play_episode(
             if caps is None:
                 break
             try:
-                gen = await request_turn(step.observation, replace(rollout, **caps), effort)
+                wire = replace(rollout, tools_allowed=rollout.tools_allowed and env.rollout_tools_allowed(step.trajectory), **caps)
+                gen = await request_turn(step.observation, wire, effort)
             except Exception as exc:
                 if not keep_lost(exc):
                     raise

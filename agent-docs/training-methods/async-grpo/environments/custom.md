@@ -85,6 +85,7 @@ registry = NativeToolRegistry().register(NativeTool(
 
 Pass the registry as `NativeToolUseEnvironment(tool_registry=registry, ...)`.
 
+- A mixed environment can return `False` from `rollout_tools_allowed(trajectory)` to omit its registered tool schema from that turn's engine request. Keep enforcing the call permissions in the environment.
 - Calls are bound against the declared parameters before the handler runs; a refused call is a tool error that does not count against the tool budget ([Argument binding](protocols/native-tool-use.md#argument-binding)). A tool with no declared parameters takes its arguments as given.
 - A handler that raises fails the call and charges `tool_error_penalty`. Return a string for a legitimate negative answer.
 - A sandbox-backed handler raises its sandbox fault instead ([Sandbox faults](sandbox.md#sandbox-faults)).

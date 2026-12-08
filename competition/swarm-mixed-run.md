@@ -4,13 +4,14 @@ The run starts at `meta-models/Muse-Glimmer-30B` revision `1297fd7dfeac4598948a5
 
 ## Prepare the private inputs
 
-Run the data and reference commands in the Halo image. Use a scratch directory accessible from the Modal controller. The dataset builder screens original task statements and Codeforces IDs against the seven pinned catalogs. The reference checker uses the private rubrics outside the role workspaces.
+Run the data and reference commands in the Halo image. Use a scratch directory accessible from the Modal controller. The dataset builder screens original task statements and Codeforces IDs against the primary LiveCodeBench release and the seven supplemental catalogs. The reference checker uses the private rubrics outside the role workspaces.
 
 ```bash
 python -m competition.swarm_mixed_data \
   --contest-data "$SWARM_OUT/data-pilot-screen" \
   --contest-preflight "$SWARM_OUT/reference-pilot-screen/preflight.json" \
-  --catalogs "$SWARM_OUT/benchmark-catalogs" --output "$SWARM_OUT/data-mixed"
+  --catalogs "$SWARM_OUT/benchmark-catalogs" --primary-release "$LCB_RELEASE" \
+  --output "$SWARM_OUT/data-mixed"
 python -m competition.swarm_reference preflight --data "$SWARM_OUT/data-mixed" \
   --out "$SWARM_OUT/reference-mixed" --backend modal --workers 8
 ```
@@ -28,7 +29,9 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_halo_modal::r
   --run-id mixed-glimmer --calibration-file "$FROZEN_CALIBRATION" --seconds 4500
 ```
 
-The pilot writes `pilot/groups.json` under `/swarm/training-native/<run-id>` on the volume. Every family needs at least two valid mixed-reward groups. Use `--retest-family` and `--retest-index` for further groups under the same pilot cutoff. Keep the native checkpoint smoke inside the remaining preflight allocation with `--smoke-seconds`. Pass four verified problem IDs that include tool tasks, plan two updates, and use `--stop-after-first`. Resume the same run with `--resume` and the original inputs to exercise restoration. Use the measured preflight duration and step overhead to freeze the full run.
+The pilot writes `pilot/groups.json` under `/swarm/training-native/<run-id>` on the volume. Every family needs at least two valid mixed-reward groups. Use `--retest-family` and `--retest-index` for further groups under the same pilot cutoff. The first launch advertised workspace tools on standard-I/O tasks. Running the same pilot with `--repair-tool-scope` archives that attempt under `with-global-tools`, keeps its workspace results, and repeats the affected tasks. It also retests families that fall short on the same allocation.
+
+Keep the native checkpoint smoke inside the remaining preflight allocation with `--smoke-seconds`. Pass four verified problem IDs that include tool tasks, plan two updates, and use `--stop-after-first`. Resume the same run with `--resume` and the original inputs to exercise restoration. Use the measured preflight duration and step overhead to freeze the full run.
 
 ```bash
 python -m competition.swarm_mixture --pilot "$PILOT_GROUPS" \
@@ -40,7 +43,16 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run -m competition.swarm_halo_modal::m
   --data /mnt/halo/swarm/data-mixed --preflight /mnt/halo/swarm/reference-mixed/preflight.json
 ```
 
-The trainer saves after the first update and each five-update mixture block. It logs the actually collected and eligible teams per group in `swarm-exposure-rank-*.jsonl`. The recorded launch deadline reserves 30 minutes of the 12-hour budget for finalization. Select a saved step by running the development groups with the same prompts and budget for every candidate, then pass the reports as repeated `--development` arguments to `competition.swarm_mixture`.
+The trainer saves after the first update and each five-update mixture block. It logs the actually collected and eligible teams per group in `swarm-exposure-rank-*.jsonl`. The recorded launch deadline reserves 30 minutes of the 12-hour budget for finalization. Render a development cache from `valid.jsonl` and the pinned model snapshot. With the private `halo-swarm-vllm` app serving the candidate replicas, score each saved step against the same cache and reference report.
+
+```bash
+python -m competition.swarm_mixed_pilot --data "$MIXED_DATA" --preflight "$DEV_PREFLIGHT" \
+  --calibration "$FROZEN_CALIBRATION" --prompt-cache "$DEV_PROMPT_CACHE" \
+  --endpoint modal://0 --endpoint modal://1 --checkpoint "swarm-native-$TRAIN_RUN-step-$STEP" \
+  --seconds "$DEV_SECONDS" --out "$SWARM_OUT/development/$STEP"
+```
+
+Pass the resulting `groups.json` files as repeated `--development` arguments to `competition.swarm_mixture`. It verifies that all candidates used the same frozen inputs and picks the earlier step on a tie.
 
 ## Held-out evaluation
 

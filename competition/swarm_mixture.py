@@ -159,13 +159,25 @@ def main():
         )
     else:
         checkpoints = {}
+        frozen = None
         for path in args.development:
             metadata = json.loads(path.with_name("run.json").read_text())
             step = int(metadata["checkpoint"].rsplit("-step-", 1)[-1])
             if step in checkpoints:
                 parser.error(f"duplicate development checkpoint step {step}")
+            inputs = {
+                key: metadata[key]
+                for key in ("selection", "data_sha256", "calibration_sha256", "preflight_sha256", "prompt_cache_sha256")
+            }
+            if frozen is None:
+                frozen = inputs
+            elif inputs != frozen:
+                parser.error(f"{path} used different frozen development inputs")
+            rows = json.loads(path.read_text())
+            if [row["problem_id"] for row in rows] != inputs["selection"] or len(set(inputs["selection"])) != len(rows):
+                parser.error(f"{path} does not cover each frozen development task exactly once")
             by_family = defaultdict(list)
-            for row in json.loads(path.read_text()):
+            for row in rows:
                 scores = row["teams"]
                 if len(scores) != TEAMS_PER_GROUP or not all(map(_binary_score, scores)):
                     parser.error(f"{path} has an incomplete development group for {row['problem_id']}")

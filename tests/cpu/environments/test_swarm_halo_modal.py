@@ -123,5 +123,16 @@ def test_native_smoke_requires_a_nonzero_gradient_at_the_checked_step(tmp_path):
     launcher._require_smoke_update(tmp_path)
 
 
+def test_tool_scope_recovery_archives_text_groups_and_keeps_workspace_groups(tmp_path):
+    groups = [{"family": "repository"}, {"family": "scientific"}, {"family": "contest"}, {"family": "service"}]
+    (tmp_path / "groups.json").write_text(json.dumps(groups))
+    for name in ("run.json", "prompt-cache.json"):
+        (tmp_path / name).write_text("{}")
+    launcher._separate_global_tool_groups(tmp_path)
+    launcher._separate_global_tool_groups(tmp_path)
+    assert json.loads((tmp_path / "groups.json").read_text()) == [groups[0], groups[3]]
+    assert json.loads((tmp_path / "with-global-tools/groups.json").read_text()) == groups
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

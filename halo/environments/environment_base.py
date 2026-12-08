@@ -183,6 +183,10 @@ class EnvironmentBase(ToolCallAccountingMixin, TurnRecoveryMixin, EffortProfiles
         """Optionally lower the next turn's generation cap based on episode state."""
         return None
 
+    def rollout_tools_allowed(self, trajectory: Trajectory) -> bool:
+        """Whether this episode's next turn receives the environment's registered tools."""
+        return True
+
     @final
     async def discover_tools_schema(self) -> list[dict[str, Any]]:
         """On an unused environment, return a nonempty snapshot of its dynamic tools and release discovery resources."""

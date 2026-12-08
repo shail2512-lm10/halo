@@ -81,6 +81,42 @@ async def _play(env, session, server, row, team):
         return None, type(exc).__name__, None
 
 
+async def _collect_groups(env, session, servers, public, selected, out, manifest, minimum=None):
+    out.mkdir(parents=True, exist_ok=True)
+    settings, results_path = out / "run.json", out / "groups.json"
+    manifest = {**manifest, "selection": selected}
+    if settings.exists() and _read(settings) != manifest:
+        raise ValueError("pilot inputs changed; choose a fresh output directory")
+    _write(settings, manifest)
+    results = _read(results_path) if results_path.exists() else []
+    completed = {row["problem_id"] for row in results}
+    order = {key: index for index, key in enumerate(selected)}
+    if len(completed) != len(results) or not completed <= order.keys():
+        raise ValueError("recorded pilot groups do not match the frozen selection")
+    mixed = sum(mixed_group(group["teams"]) for group in results)
+    for key in selected:
+        if minimum is not None and mixed >= minimum:
+            break
+        if key in completed:
+            continue
+        started = time.monotonic()
+        row = public[key]
+        outcomes = await asyncio.gather(*[
+            _play(env, session, servers[team % len(servers)], row, team) for team in range(TEAMS_PER_GROUP)
+        ])
+        reward = [score for score, _, _ in outcomes]
+        mixed += mixed_group(reward)
+        results.append({
+            "problem_id": key, "family": row["family"], "teams": reward,
+            "causes": [cause for _, cause, _ in outcomes], "rollout_seconds": time.monotonic() - started,
+            "diagnostics": [details for _, _, details in outcomes],
+        })
+        results.sort(key=lambda row: order[row["problem_id"]])
+        _write(results_path, results)
+        logger.info("Pilot %d/%d %s %s: %s", len(results), len(selected), row["family"], key, reward)
+    return results
+
+
 async def collect(args):
     split = "valid" if args.checkpoint != BASE else "train"
     paths = args.data / f"{split}.jsonl", args.data / f"{split}.private.jsonl"
@@ -113,31 +149,20 @@ async def collect(args):
     }
     if args.retest_family:
         manifest["prior_mixed"] = args.prior_mixed
-    args.out.mkdir(parents=True, exist_ok=True)
-    settings, results_path = args.out / "run.json", args.out / "groups.json"
-    if settings.exists() and _read(settings) != manifest:
-        raise ValueError("pilot inputs changed; choose a fresh output directory")
-    _write(settings, manifest)
-    results = _read(results_path) if results_path.exists() else []
-    if [row["problem_id"] for row in results] != selected[:len(results)]:
-        raise ValueError("recorded pilot groups do not match the frozen selection")
     try:
         async with aiohttp.ClientSession() as session:
-            for key in selected[len(results):]:
-                if args.retest_family and args.prior_mixed + sum(mixed_group(group["teams"]) for group in results) >= 2:
-                    break
-                started = time.monotonic()
-                row = public[key]
-                outcomes = await asyncio.gather(*[
-                    _play(env, session, servers[team % len(servers)], row, team) for team in range(TEAMS_PER_GROUP)
-                ])
-                results.append({
-                    "problem_id": key, "family": row["family"], "teams": [reward for reward, _, _ in outcomes],
-                    "causes": [cause for _, cause, _ in outcomes], "rollout_seconds": time.monotonic() - started,
-                    "diagnostics": [details for _, _, details in outcomes],
-                })
-                _write(results_path, results)
-                logger.info("Pilot %d/%d %s %s: %s", len(results), len(selected), row["family"], key, results[-1]["teams"])
+            minimum = 2 - args.prior_mixed if args.retest_family else None
+            results = await _collect_groups(env, session, servers, public, selected, args.out, manifest, minimum)
+            if args.retest_deficits:
+                checked_unused = checked - set(selected)
+                for family in FAMILIES:
+                    prior = sum(mixed_group(row["teams"]) for row in results if row["family"] == family)
+                    if prior < 2:
+                        choices = sorted(key for key in checked_unused if public[key]["family"] == family)[:PILOT_TASKS]
+                        await _collect_groups(
+                            env, session, servers, public, choices, args.out / "retests" / f"{family}-1",
+                            {**manifest, "prior_mixed": prior}, 2 - prior,
+                        )
     finally:
         env.close()
 
@@ -151,12 +176,15 @@ def main():
     parser.add_argument("--retest-family", choices=FAMILIES)
     parser.add_argument("--retest-index", type=int, choices=range(4), default=0)
     parser.add_argument("--prior-mixed", type=int, choices=(0, 1), default=0)
+    parser.add_argument("--retest-deficits", action="store_true", help="Retest underperforming families on the same node")
     parser.add_argument("--seconds", type=int, default=PREFLIGHT_SECONDS)
     args = parser.parse_args()
     if args.seconds < 1 or (args.checkpoint == BASE and args.seconds > PREFLIGHT_SECONDS):
         parser.error("the base pilot needs a positive budget within 90 minutes")
     if bool(args.retest_family) != bool(args.retest_index) or (args.retest_family and args.checkpoint != BASE):
         parser.error("base pilot retests need both the family and a retest index from 1 to 3")
+    if args.retest_deficits and (args.retest_family or args.checkpoint != BASE):
+        parser.error("automatic retesting is available only after the initial base pilot")
 
     async def run():
         async with asyncio.timeout(args.seconds):

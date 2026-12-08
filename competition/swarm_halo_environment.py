@@ -74,6 +74,10 @@ class SwarmHaloEnvironment(AsyncEnvironmentBase):
     def get_tools_schema(self):
         return self._workspaces.registry.to_openai_tools() if self._workspaces is not None else None
 
+    def rollout_tools_allowed(self, trajectory):
+        problem = trajectory.info["context"]["problem_id"]
+        return self._public[problem].get("family") in WORKSPACE_FAMILIES
+
     def _reset_single(self, prompt, context=None):
         problem = (context or {}).get("problem_id")
         if problem not in self._public or task_prompt(prompt) != _statement(self._public[problem]):

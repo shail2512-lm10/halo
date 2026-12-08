@@ -301,7 +301,7 @@ def build_payload(
     }
     if config.model_name:
         payload["model"] = config.model_name
-    if tools:
+    if tools and config.tools_allowed:
         payload["tools"] = tools
     payload.update(generation_control_fields(config, reasoning_effort))
     return payload

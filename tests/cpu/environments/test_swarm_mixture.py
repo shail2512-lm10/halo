@@ -1,10 +1,12 @@
 """Pilot admission, allocation, and budget rules for the six-family run."""
 
+import json
+import sys
 from collections import Counter
 
 import pytest
 
-from competition.swarm_mixture import FAMILIES, freeze_mixture, schedule_problems, select_checkpoint
+from competition.swarm_mixture import FAMILIES, freeze_mixture, main, schedule_problems, select_checkpoint
 
 
 def _pilot():
@@ -56,6 +58,25 @@ def test_checkpoint_selection_uses_all_families_and_prefers_first_update_on_ties
     assert select_checkpoint({5: scores, 1: scores}) == (1, 0.5)
     with pytest.raises(ValueError, match="six"):
         select_checkpoint({1: {FAMILIES[0]: scores[FAMILIES[0]]}})
+
+
+def test_checkpoint_selection_rejects_unmatched_development_inputs(tmp_path, monkeypatch, capsys):
+    groups = _pilot()
+    arguments = ["swarm_mixture"]
+    for step in (1, 5):
+        path = tmp_path / str(step)
+        path.mkdir()
+        (path / "run.json").write_text(json.dumps({
+            "checkpoint": f"swarm-native-example-step-{step}", "data_sha256": [str(step)],
+            "selection": [row["problem_id"] for row in groups], "calibration_sha256": "calibration",
+            "preflight_sha256": "preflight", "prompt_cache_sha256": "prompts",
+        }))
+        (path / "groups.json").write_text(json.dumps(groups))
+        arguments.extend(["--development", str(path / "groups.json")])
+    monkeypatch.setattr(sys, "argv", [*arguments, "--output", str(tmp_path / "selection.json")])
+    with pytest.raises(SystemExit, match="2"):
+        main()
+    assert "different frozen development inputs" in capsys.readouterr().err
 
 
 def test_problem_schedule_preserves_every_block_and_rotates_through_each_pool():

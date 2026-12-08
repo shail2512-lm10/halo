@@ -33,6 +33,7 @@ def test_native_episode_preserves_role_isolation_budgets_capture_and_team_gate(m
         released.append("scorer")
 
     async def generate(messages, config, effort):
+        assert config.tools_allowed is False
         seen.append((messages, config.max_tokens))
         slot = len(seen)
         return TurnGeneration(

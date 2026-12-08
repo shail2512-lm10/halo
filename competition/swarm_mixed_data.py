@@ -8,12 +8,45 @@ from collections import Counter
 from itertools import chain
 from pathlib import Path
 
-from competition.swarm_data_selection import StatementIndex, _words, load_benchmark_catalogs
+from competition.swarm_data_selection import (
+    LCB_DATASET,
+    LCB_REVISION,
+    StatementIndex,
+    _words,
+    freeze_evaluation,
+    load_benchmark_catalogs,
+)
 from competition.swarm_mixture import DEVELOPMENT_TASKS, FAMILIES, TRAINING_TASKS
 from competition.swarm_reference import _digest, _pairs, require_reference_preflight
 from competition.swarm_role_workspaces import WORKSPACE_FAMILIES
 
 CONTEST_SOURCE_TASKS = 12
+
+
+def _primary_catalog(directory):
+    names = ["test.jsonl", *(f"test{part}.jsonl" for part in range(2, 7))]
+    if directory is None:
+        from huggingface_hub import hf_hub_download  # noqa: PLC0415 - only needed without the pinned local release.
+
+        paths = [Path(hf_hub_download(LCB_DATASET, name, repo_type="dataset", revision=LCB_REVISION)) for name in names]
+    else:
+        paths = [directory / name for name in names]
+    files = [[json.loads(line) for line in path.read_text().splitlines()] for path in paths]
+    previous = list(chain.from_iterable(files[:-1]))
+    expected = json.loads(Path(__file__).with_name("swarm_data_evaluation.json").read_text())
+    if freeze_evaluation(previous, files[-1]) != expected:
+        raise ValueError("primary LiveCodeBench source differs from the frozen evaluation manifest")
+    rows = []
+    for row in chain(previous, files[-1]):
+        platform, identifier = row["platform"], row["question_id"]
+        problem = {"id": f"{platform}:{identifier}", "statement": row["question_content"]}
+        if platform == "codeforces":
+            problem["codeforces_id"] = re.sub(r"[^a-zA-Z0-9]", "", identifier).upper()
+        rows.append(("livecodebench", problem))
+    return rows, {
+        "revision": LCB_REVISION, "problems": len(rows),
+        "sha256": {path.name: _digest(path) for path in paths},
+    }
 
 
 def build_splits(authored, contests, benchmarks):
@@ -81,6 +114,7 @@ def main():
     parser.add_argument("--contest-data", type=Path, required=True)
     parser.add_argument("--contest-preflight", type=Path, required=True)
     parser.add_argument("--catalogs", type=Path, required=True)
+    parser.add_argument("--primary-release", type=Path, help="Local copy of the pinned LiveCodeBench v6 release shards")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     candidates = list(_pairs(args.contest_data))
@@ -91,6 +125,7 @@ def main():
         backend="modal", timeout=5.0, memory_mb=1024, output_chars=65536,
     )
     benchmarks, provenance = load_benchmark_catalogs(args.catalogs)
+    primary, primary_provenance = _primary_catalog(args.primary_release)
     if args.authored is None:
         from competition.swarm_mixed_programming import authored_programming  # noqa: PLC0415 - default corpus only.
         from competition.swarm_mixed_workspace_tasks import authored_workspaces  # noqa: PLC0415 - default corpus only.
@@ -103,7 +138,7 @@ def main():
         authored_text = args.authored.read_text()
     splits = build_splits(
         map(json.loads, authored_text.splitlines()),
-        (pair for pair in candidates if pair[0]["problem_id"] in verified), benchmarks,
+        (pair for pair in candidates if pair[0]["problem_id"] in verified), chain(primary, benchmarks),
     )
     args.output.mkdir(parents=True, exist_ok=False)
     for split, pairs in splits.items():
@@ -118,6 +153,7 @@ def main():
                 "authored_sha256": hashlib.sha256(authored_text.encode()).hexdigest(),
                 "contest_preflight_sha256": _digest(args.contest_preflight),
                 "catalogs": provenance,
+                "primary_catalog": primary_provenance,
                 "files": {path.name: _digest(path) for path in sorted(args.output.glob("*.jsonl"))},
             }, stream, indent=2, sort_keys=True,
         )

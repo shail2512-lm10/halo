@@ -43,5 +43,17 @@
     "train.private.jsonl": "782c13d03256d63255bbeeed9064f0a3e2e8a209c7f7d77b50eaae04da728c62",
     "valid.jsonl": "4139d17d44579b27febbe21a19b8bc6feee7e0771dc342d09cc99aa7c3094a05",
     "valid.private.jsonl": "c5df663d8a3d92bab1d2c36ae0ed75c737bfeb8b6a8e9d91640ae758f935ae8b"
+  },
+  "primary_catalog": {
+    "problems": 1055,
+    "revision": "0fe84c3912ea0c4d4a78037083943e8f0c4dd505",
+    "sha256": {
+      "test.jsonl": "3fe9f9fdc01a3fdc40a2fcbf538943ea2465848cbfbeace4f0573aabe2ac0bfb",
+      "test2.jsonl": "bbf1e6646bd91261ff86ac634087c1aefdbc9660d062e79bceca89e5637c27d1",
+      "test3.jsonl": "5ae3db1c0e9fadbba452dd7cdfb03ad2e0466a4982fe6b013366c73e035a5cfa",
+      "test4.jsonl": "a2c4de1222f8908ffdd4c4f5548e26415fe0aacf179eee41fd5c3e9a06e66c6d",
+      "test5.jsonl": "acc6f23b3f99fb98bd76f41b65f4b4fc8e34bba5067ddce4f2494c1fe9206c93",
+      "test6.jsonl": "e05743655f001aba4ea514bd63cd95848a2d4f15c49310491865f8d3a8654770"
+    }
   }
 }

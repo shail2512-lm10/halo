@@ -26,12 +26,13 @@ def build_prompt_cache(tokenizer, rows, *, tools, template_kwargs, context_limit
     records = {}
     for problem, row in rows.items():
         entries = {}
+        task_tools = tools if row.get("family") in WORKSPACE_FAMILIES else None
         for role, final, budget in (("explorer", False, 2048), ("reviewer", True, reviewer_tokens)):
             if row.get("family") in WORKSPACE_FAMILIES:
                 prompt = workspace_prompt(_statement(row), row["workspace"], [], final)
             else:
                 prompt = coding_role_messages(_statement(row), "swarm", [], final)
-            rendered = render_generation_prompt(tokenizer, prompt, tools=tools, **template_kwargs)
+            rendered = render_generation_prompt(tokenizer, prompt, tools=task_tools, **template_kwargs)
             ids = tokenize_rendered(tokenizer, rendered, for_generation=True, truncation=False, padding=False)["input_ids"]
             if len(ids) + budget > context_limit:
                 raise ValueError(f"{problem}/{role} exceeds the context limit before any dynamic observations")

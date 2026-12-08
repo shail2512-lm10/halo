@@ -530,6 +530,13 @@ def test_build_payload_gates_model_and_omits_empty_tools():
     assert "tools" not in payload
 
 
+def test_build_payload_can_omit_registered_tools_for_a_text_turn():
+    actor = _make_actor("native_math")
+    messages = [{"role": "user", "content": "2+2?"}]
+    assert "tools" not in actor._build_payload(messages, RolloutConfig(tools_allowed=False))
+    assert "tools" in actor._build_payload(messages, RolloutConfig())
+
+
 def test_build_payload_carries_the_chat_template_kwargs_only_when_set():
     """The run's template variables ride nested; the effort level never does (it travels top-level)."""
     actor = _make_actor("native_math")

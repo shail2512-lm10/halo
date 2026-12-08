@@ -169,6 +169,19 @@ def _complete_steps(directory):
     return sorted(steps)
 
 
+def _separate_global_tool_groups(output):
+    """Archive the global tool run and retain the workspace groups from its identical prompts."""
+    archive = output / "with-global-tools"
+    archive.mkdir(exist_ok=True)
+    for name in ("groups.json", "run.json", "prompt-cache.json"):
+        if not (archive / name).exists():
+            (output / name).rename(archive / name)
+    if not (output / "groups.json").exists():
+        results = json.loads((archive / "groups.json").read_text())
+        retained = [row for row in results if row["family"] not in {"scientific", "contest"}]
+        (output / "groups.json").write_text(json.dumps(retained, sort_keys=True) + "\n")
+
+
 def _require_smoke_update(checkpoint):
     state = json.loads((checkpoint / "trainer_state.json").read_text())
     step = state["global_step"]
@@ -281,7 +294,7 @@ def main(
     image=image, gpu=GPU_REQUEST, cpu=16, memory=32 * 1024, timeout=PREFLIGHT_SECONDS,
     max_containers=1, volumes={"/mnt/halo": volume},
 )
-def pilot(run_id, calibration, data, preflight, seconds, retest_family="", retest_index=0):
+def pilot(run_id, calibration, data, preflight, seconds, retest_family="", retest_index=0, repair_tool_scope=False):
     from competition.swarm_halo_config import _record_input  # noqa: PLC0415 - native Halo image dependency.
     from competition.swarm_pilot import _rows  # noqa: PLC0415 - native Halo image dependency.
     from competition.swarm_prompt_cache import prepare_prompt_cache  # noqa: PLC0415 - native Halo image dependency.
@@ -295,6 +308,8 @@ def pilot(run_id, calibration, data, preflight, seconds, retest_family="", retes
     frozen = output / "calibration.json"
     cache_file = output / "prompt-cache.json"
     _record_input(frozen, calibration)
+    if repair_tool_scope:
+        _separate_global_tool_groups(output)
     rows = _rows(Path(data) / "train.jsonl")
     cache = prepare_prompt_cache(base_model, rows, reviewer_tokens=4096)
     _record_input(cache_file, json.dumps(cache, sort_keys=True) + "\n")
@@ -321,6 +336,8 @@ def pilot(run_id, calibration, data, preflight, seconds, retest_family="", retes
         ])
     else:
         pilot_args.extend(["--out", str(output)])
+        if repair_tool_scope:
+            pilot_args.append("--retest-deficits")
     try:
         _run_native_processes(base_model, config=None, deadline=deadline, pilot_args=pilot_args)
     finally:
@@ -332,13 +349,18 @@ def run_pilot(
     run_id: str, calibration_file: str, seconds: int = 5400, data: str = str(scratch / "data-mixed"),
     preflight: str = str(scratch / "reference-mixed/preflight.json"),
     retest_family: str = "", retest_index: int = 0,
+    repair_tool_scope: bool = False,
 ):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", run_id) or not 1 <= seconds <= PREFLIGHT_SECONDS:
         raise ValueError("provide a private run ID and a GPU preflight budget up to 90 minutes")
     if (retest_family, retest_index) != ("", 0) and (retest_family not in FAMILIES or retest_index not in (1, 2, 3)):
         raise ValueError("a base pilot retest needs one family and a retest index from 1 to 3")
+    if repair_tool_scope and retest_family:
+        raise ValueError("repair the base pilot tool scope before retesting a family")
     key = os.environ.get("WHITECIRCLE_API_KEY")
     if not key:
         raise ValueError("load WHITECIRCLE_API_KEY from the ignored .env into the caller")
     runner = pilot.with_options(secrets=[modal.Secret.from_dict({"WHITECIRCLE_API_KEY": key})])
-    runner.remote(run_id, Path(calibration_file).read_text(), data, preflight, seconds, retest_family, retest_index)
+    runner.remote(
+        run_id, Path(calibration_file).read_text(), data, preflight, seconds, retest_family, retest_index, repair_tool_scope,
+    )
