@@ -54,3 +54,7 @@ def test_scicode_import_combines_validation_and_test_logs_for_the_same_arm(tmp_p
     spec = {"task_ids": ["1", "2"], "harness_revision": "pin"}
     records = import_results("scicode", spec, "base", *paths)
     assert [record["score"] for record in records] == [0, 1]
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -99,3 +99,7 @@ def test_reviewed_synthetic_tasks_remain_training_only():
         assert len(fixture["writable"]) == outputs
         assert inputs + outputs <= 4
         assert set(fixture["files"]).isdisjoint(fixture["writable"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

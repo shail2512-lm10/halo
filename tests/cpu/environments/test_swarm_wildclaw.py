@@ -4,8 +4,6 @@ import pytest
 
 from competition import swarm_wildclaw as wildclaw
 
-pytestmark = pytest.mark.cpu
-
 
 @pytest.mark.parametrize(
     ("provider", "payload", "response"),
@@ -49,3 +47,7 @@ def test_judge_only_accepts_pinned_model_and_bounds_output(monkeypatch):
     })["choices"][0]["message"]["content"] == "0.75"
     with pytest.raises(ValueError, match="configured"):
         judge.complete("outside-key", {"model": "other", "messages": []})
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
