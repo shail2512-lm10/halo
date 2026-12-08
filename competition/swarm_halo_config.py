@@ -100,7 +100,8 @@ def prepare_native_config(
         "gradient_checkpointing": True, "gradient_checkpointing_kwargs": {"use_reentrant": False},
         "fsdp_reshard_after_forward": True, "learning_rate": 1e-6, "lr_scheduler_type": "constant",
         "max_steps": steps, "zero_gradient_round_limit": 2, "logging_steps": 1,
-        "output_dir": str(output / "checkpoints"), "save_strategy": "steps", "save_steps": steps, "save_total_limit": 2,
+        "output_dir": str(output / "checkpoints"), "save_strategy": "steps", "save_steps": steps,
+        "save_total_limit": None if steps <= 2 else 2,
     }
     if mixture is not None:
         steps = mixture["optimizer_steps"]

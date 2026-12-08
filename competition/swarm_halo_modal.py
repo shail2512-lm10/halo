@@ -198,7 +198,7 @@ def _require_smoke_update(checkpoint):
 )
 def train(
     run_id, problems, calibration, data, preflight, steps, start_checkpoint, reviewer_tokens, mixture=None, resume=False,
-    stop_after_first=False, smoke_seconds=0,
+    stop_after_first=False, smoke_seconds=0, verify_resume=False, preflight_run_id="",
 ):
     from competition.swarm_halo_config import (  # noqa: PLC0415 - native Halo image.
         _record_input,
@@ -235,6 +235,13 @@ def train(
     elif smoke_seconds:
         _record_input(output / "smoke-budget-seconds", str(smoke_seconds))
         deadline = _launch_deadline(output, smoke_seconds)
+        _record_input(output / "preflight-run-id", preflight_run_id)
+        if preflight_run_id:
+            started = NATIVE_RUNS / preflight_run_id / "pilot" / "started_at"
+            remaining = float(started.read_text()) + PREFLIGHT_SECONDS - time.time()
+            if remaining <= 0:
+                raise TimeoutError("the six-family GPU preflight has exhausted its 90 minutes")
+            deadline = min(deadline, time.monotonic() + remaining)
     elif (output / "smoke-budget-seconds").exists():
         raise ValueError("resume the native smoke with its original --smoke-seconds budget")
     volume.commit()
@@ -242,8 +249,13 @@ def train(
         try:
             _run_native_processes(
                 model, config, resume=resume and bool(complete), restart=restart, deadline=deadline,
-                stop_after_first=stop_after_first,
+                stop_after_first=stop_after_first or verify_resume,
             )
+            if verify_resume:
+                first = resolve_swarm_checkpoint(f"swarm-native-{run_id}-step-1")
+                _require_smoke_update(first)
+                volume.commit()
+                _run_native_processes(model, config, resume=True, deadline=deadline)
         except TimeoutError:
             complete = _complete_steps(checkpoint_dir)
             if mixture is None or not complete:
@@ -264,7 +276,7 @@ def main(
     run_id: str, problems: str, calibration_file: str, steps: int = 2, start_checkpoint: str = "", reviewer_tokens: int = 4096,
     data: str = str(scratch / "data-pilot-screen"), preflight: str = str(scratch / "reference-pilot-screen/preflight.json"),
     mixture_file: str = "", resume: bool = False,
-    stop_after_first: bool = False, smoke_seconds: int = 0,
+    stop_after_first: bool = False, smoke_seconds: int = 0, verify_resume: bool = False, preflight_run_id: str = "",
 ):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", run_id) or steps < 1:
         raise ValueError("use a simple private run ID and a positive number of updates")
@@ -272,9 +284,17 @@ def main(
         raise ValueError("provide the directory name of a published Glimmer checkpoint")
     if not 1 <= reviewer_tokens <= 4096:
         raise ValueError("the reviewer budget must be from 1 to 4096 tokens")
-    if stop_after_first and (steps != 2 or resume or mixture_file):
+    if (stop_after_first or verify_resume) and (steps != 2 or resume or mixture_file):
         raise ValueError("stop after the first step only for a fresh two-update smoke run")
-    if not 0 <= smoke_seconds <= PREFLIGHT_SECONDS or (stop_after_first and not smoke_seconds) or (mixture_file and smoke_seconds):
+    if stop_after_first and verify_resume:
+        raise ValueError("choose to stop after step one or verify resume in the same allocation")
+    if preflight_run_id and (not smoke_seconds or not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", preflight_run_id)):
+        raise ValueError("provide the pilot run ID only for its linked smoke allocation")
+    if (
+        not 0 <= smoke_seconds <= PREFLIGHT_SECONDS
+        or ((stop_after_first or verify_resume) and not smoke_seconds)
+        or (mixture_file and smoke_seconds)
+    ):
         raise ValueError("set the native smoke budget within the time left after the pilot")
     ids = [problem.strip() for problem in problems.split(",")]
     if len(ids) < 4 or not all(ids) or len(set(ids)) != len(ids):
@@ -286,7 +306,7 @@ def main(
     mixture = json.loads(Path(mixture_file).read_text()) if mixture_file else None
     trainer.remote(
         run_id, ids, Path(calibration_file).read_text(), data, preflight, steps, start_checkpoint, reviewer_tokens,
-        mixture, resume, stop_after_first, smoke_seconds,
+        mixture, resume, stop_after_first, smoke_seconds, verify_resume, preflight_run_id,
     )
 
 

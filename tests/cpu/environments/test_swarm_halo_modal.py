@@ -1,5 +1,7 @@
 import json
 import subprocess
+import time
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -88,6 +90,7 @@ def test_native_config_loads_through_halo_and_keeps_private_tests_out_of_the_dat
     assert settings["train_on_sampled_tokens"] is True
     assert settings["rollout_max_episode_tokens"] == 8192
     assert settings["environment_kwargs"]["reviewer_tokens"] == 2800
+    assert settings["save_total_limit"] is None
     parser = HaloArgumentParser((
         environmental.EnvironmentalGRPOScriptArguments, environmental.EnvironmentConfig, environmental.AsyncRolloutConfig,
         environmental.GRPOConfig, environmental.ModelArguments, environmental.ParallelismArguments,
@@ -132,6 +135,30 @@ def test_tool_scope_recovery_archives_text_groups_and_keeps_workspace_groups(tmp
     launcher._separate_global_tool_groups(tmp_path)
     assert json.loads((tmp_path / "groups.json").read_text()) == [groups[0], groups[3]]
     assert json.loads((tmp_path / "with-global-tools/groups.json").read_text()) == groups
+
+
+def test_native_smoke_restores_on_the_same_deadline(monkeypatch, tmp_path):
+    pilot = tmp_path / "pilot-run" / "pilot"
+    pilot.mkdir(parents=True)
+    (pilot / "started_at").write_text(str(time.time() - 4500))
+    invocations, checked = [], []
+    monkeypatch.setattr(launcher, "volume", SimpleNamespace(reload=lambda: None, commit=lambda: None))
+    monkeypatch.setattr(launcher, "NATIVE_RUNS", tmp_path)
+    monkeypatch.setattr(launcher, "resolve_swarm_checkpoint", lambda alias: alias)
+    monkeypatch.setattr(launcher, "_require_smoke_update", checked.append)
+    monkeypatch.setattr(launcher, "_run_native_processes", lambda *args, **kwargs: invocations.append(kwargs))
+    monkeypatch.setattr(swarm_halo_config, "prepare_native_config", lambda path, **kwargs: path)
+
+    launcher.train.local(
+        "smoke", [], "frozen", "data", "preflight", 2, "", 4096,
+        smoke_seconds=5400, verify_resume=True, preflight_run_id="pilot-run",
+    )
+
+    first, restored = invocations
+    assert first["stop_after_first"] and not first["resume"] and restored["resume"]
+    assert first["deadline"] == restored["deadline"]
+    assert 0 < first["deadline"] - time.monotonic() <= 900
+    assert checked == ["swarm-native-smoke-step-1", "swarm-native-smoke-step-2"]
 
 
 if __name__ == "__main__":

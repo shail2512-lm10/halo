@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -253,6 +254,9 @@ def validate_score(suite, task_id, output, *, smoke=False):
         results = [json.loads(line) for line in (output / "output.jsonl").read_text().splitlines()]
         if len(results) != 1 or results[0]["task_id"] != require_gaia_id(task_id)[1]:
             raise ValueError(f"Meta ARE returned an unexpected scenario ID in {output}")
+        score = results[0].get("score")
+        if type(score) not in (int, float) or not 0 <= score <= 1:
+            raise ValueError(f"Invalid Meta ARE score in {output}")
         if smoke:
             trace = json.loads((output / results[0]["trace_id"]).read_text())
             if not any(
@@ -267,7 +271,7 @@ def validate_score(suite, task_id, output, *, smoke=False):
             raise ValueError(f"WildClawBench did not produce exactly one score in {output}")
         result = json.loads(scores[0].read_text())
         score = result.get("overall_score")
-        if result.get("error") or not isinstance(score, (int, float)) or not 0 <= score <= 1:
+        if result.get("error") or type(score) not in (int, float) or not 0 <= score <= 1:
             raise ValueError(f"Invalid WildClawBench score in {output}")
         if smoke:
             with scores[0].with_name("chat.jsonl").open() as trace:
@@ -278,6 +282,7 @@ def validate_score(suite, task_id, output, *, smoke=False):
                     if isinstance(part, dict)
                 ):
                     raise ValueError("The OpenClaw smoke trace has no agent tool call")
+    return score
 
 
 def run_evaluation(args, task_ids, screened, endpoints, metadata):
@@ -298,20 +303,22 @@ def run_evaluation(args, task_ids, screened, endpoints, metadata):
         env["OPENAI_API_KEY"] = "local-eval"
         tasks = stage_gaia(task_ids, screened, output)
     else:
-        if not os.environ.get("OPENROUTER_API_KEY"):
-            raise ValueError("Set a scoped OPENROUTER_API_KEY for the WildClawBench evaluation host")
+        for name in ("OPENROUTER_API_KEY", "BRAVE_API_KEY"):
+            if not os.environ.get(name):
+                raise ValueError(f"Set a scoped {name} for the WildClawBench evaluation host")
+            env[name] = os.environ[name]
         image = subprocess.check_output(
             ["docker", "image", "inspect", "--format", "{{.Id}}", WILDCLAW_IMAGE], text=True,
         ).strip()
         if image != metadata["image_id"]:
             raise ValueError("Loaded the wrong OpenClaw image")
-        env.update({"OPENROUTER_API_KEY": os.environ["OPENROUTER_API_KEY"], "DOCKER_IMAGE": image,
-                    "PYTHON_DOTENV_DISABLED": "1", "JUDGE_MODEL": WILDCLAW_JUDGE})
+        env.update({"DOCKER_IMAGE": image, "PYTHON_DOTENV_DISABLED": "1", "JUDGE_MODEL": WILDCLAW_JUDGE})
         runtime = scratch / "openclaw-runtime"
         tasks = stage_wildclaw(task_ids, screened, harness, runtime)
         harness = runtime
 
     (scratch / "run.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    results = scratch / "results.jsonl"
     for arm, endpoint in endpoints.items():
         url, model, _ = verify_endpoint(endpoint, streaming=suite == "wildclawbench")
         if suite == "gaia2":
@@ -339,10 +346,25 @@ def run_evaluation(args, task_ids, screened, endpoints, metadata):
                 cmd = [sys.executable, str(harness / "eval" / "run_batch.py"), "--agent-backend", "openclaw",
                        "--task", str(fixture), "--models-config", str(models_config), "--model", f"halo-eval/{model}",
                        "--parallel", "1", "--thinking", "high"]
-            with (task_output / "harness.log").open("wb") as log:
-                subprocess.run(cmd, cwd=harness, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
-            validate_score(suite, task_id, task_output, smoke=bool(args.smoke_task))
-            logger.info("Validated %s %s %s", suite, arm, task_id)
+            started = time.monotonic()
+            score, error = None, None
+            try:
+                with (task_output / "harness.log").open("wb") as log:
+                    subprocess.run(cmd, cwd=harness, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+                score = validate_score(suite, task_id, task_output, smoke=bool(args.smoke_task))
+            except (subprocess.CalledProcessError, ValueError, KeyError, OSError) as exc:
+                if args.smoke_task:
+                    raise
+                error = type(exc).__name__
+                logger.warning("Missing %s %s %s score (%s). See %s", suite, arm, task_id, error, task_output)
+            else:
+                logger.info("Validated %s %s %s", suite, arm, task_id)
+            row = {
+                "suite": suite, "task_id": task_id, "arm": arm, "harness_revision": metadata["harness_revision"],
+                "score": score, "error": error, "latency_seconds": time.monotonic() - started,
+            }
+            with results.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(row, allow_nan=False) + "\n")
 
 
 def main():

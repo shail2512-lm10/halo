@@ -53,7 +53,7 @@ def test_stream_probe_requires_completed_tool_call():
 
 def test_gaia_status_does_not_turn_judge_exception_into_a_score(tmp_path):
     task_id = "execution/scenario_1/1"
-    (tmp_path / "output.jsonl").write_text(json.dumps({"task_id": "scenario_1"}) + "\n")
+    (tmp_path / "output.jsonl").write_text(json.dumps({"task_id": "scenario_1", "score": 0}) + "\n")
     report = tmp_path / "benchmark_stats.json"
     counts = {"total_runs": 1, "validated_runs": 1, "exception_runs": 1}
     report.write_text(json.dumps({"statistics": {"global": counts}}))
@@ -61,7 +61,7 @@ def test_gaia_status_does_not_turn_judge_exception_into_a_score(tmp_path):
         external.validate_score("gaia2", task_id, tmp_path)
     counts["exception_runs"] = 0
     report.write_text(json.dumps({"statistics": {"global": counts}}))
-    external.validate_score("gaia2", task_id, tmp_path)
+    assert external.validate_score("gaia2", task_id, tmp_path) == 0
 
 
 def test_openclaw_cannot_use_nonstreaming_loopback_gateway():
