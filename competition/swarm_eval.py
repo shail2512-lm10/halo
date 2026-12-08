@@ -18,6 +18,7 @@ from huggingface_hub import hf_hub_download
 from competition.swarm_data_selection import LCB_DATASET, LCB_REVISION, SCORER_REVISION, evaluation_key
 from competition.swarm_eval_client import VllmGenerator
 from competition.swarm_eval_report import SEEDS, WORKFLOWS, frozen_problems
+from halo.environments.sandbox.modal_sandbox import require_modal
 from halo.environments.tasks.coding.contest_datasets import decode_test_payload, format_titled_statement
 from halo.environments.tasks.coding.swarm_episode import run_episode
 from halo.environments.tasks.coding.swarm_grading import build_swarm_grading, private_passed, public_feedback
@@ -51,6 +52,10 @@ message = os.read(reader, 2)
 # As in the official process-level evaluator, a candidate ending the worker without results fails.
 print(json.dumps({"passed": status == 0 and message == b"P", "timeout": message == b"T"}))
 """
+
+
+def scorer_image():
+    return require_modal().Image.debian_slim(python_version="3.12").pip_install("numpy==2.4.6")
 
 
 def scorer_source():
@@ -191,6 +196,7 @@ def evaluate(args, spec):
     manifest = json.loads(args.manifest.read_text())
     config = {
         "checkpoint": args.checkpoint,
+        "backend": args.backend,
         "workflow": args.workflow,
         "seed": args.seed,
         "timeout": args.timeout,
@@ -274,6 +280,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--checkpoint", required=True, help="Model name of the running vLLM server")
+    parser.add_argument("--backend", choices=("bubblewrap", "modal"), default="bubblewrap")
     parser.add_argument("--endpoint", default="http://localhost:8000/v1")
     parser.add_argument("--workflow", choices=WORKFLOWS, required=True)
     parser.add_argument("--seed", type=int, choices=SEEDS, required=True)
@@ -287,7 +294,8 @@ def main():
     if min(args.timeout, args.memory_mb, args.gpu_count) <= 0:
         parser.error("timeout, memory, and serving GPU count must be positive")
     spec = build_swarm_grading(
-        "bubblewrap",
+        args.backend,
+        modal_image=scorer_image() if args.backend == "modal" else None,
         timeout=args.public_timeout,
         memory_limit_mb=args.memory_mb,
         max_output_size=args.public_output_chars,

@@ -1,6 +1,7 @@
 """Build the pinned swarm datasets in a new scratch directory, publishing them only after both splits finish."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import tempfile
@@ -95,6 +96,11 @@ def main():
         for path in sorted(staging.iterdir()):
             with path.open("rb") as stream:
                 audit["sha256"][path.name] = hashlib.file_digest(stream, "sha256").hexdigest()
+        if not benchmark_provenance and (args.min_rating, args.max_rating) == (1200, 2200):
+            frozen_path = Path(__file__).with_name("swarm_data_provenance.json.gz")
+            with gzip.open(frozen_path, "rt") as stream:
+                if audit != json.load(stream):
+                    raise ValueError("rebuilt default splits differ from the frozen selection or file hashes")
         (staging / "provenance.json").write_text(json.dumps(audit, indent=2) + "\n")
         staging.rename(args.output_dir)
 

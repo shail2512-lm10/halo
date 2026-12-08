@@ -104,7 +104,7 @@ def main():
         if result["manifest"] != manifest:
             raise ValueError(f"{run} used a different frozen problem manifest")
         config = result["config"]
-        run_limits = {k: config[k] for k in ("timeout", "public_timeout", "public_output_chars", "memory_mb")}
+        run_limits = {k: config[k] for k in ("backend", "timeout", "public_timeout", "public_output_chars", "memory_mb")}
         if limits is not None and run_limits != limits:
             raise ValueError(f"{run} used different scoring limits")
         limits = run_limits
