@@ -43,3 +43,14 @@ def test_livecodebench_pro_import_distinguishes_a_missing_program_from_a_judge_f
     spec = {"task_ids": ["codeforces:a", "codeforces:b"], "harness_revision": "pin"}
     records = import_results("livecodebench-pro", spec, "base", report)
     assert [record["score"] for record in records] == [0, None]
+
+
+def test_scicode_import_combines_validation_and_test_logs_for_the_same_arm(tmp_path):
+    paths = [tmp_path / "validation.json", tmp_path / "test.json"]
+    for result, path in enumerate(paths):
+        path.write_text(json.dumps({"samples": [
+            {"id": result + 1, "scores": {"scicode_scorer": {"value": {"Problem Correctness": result}}}},
+        ]}))
+    spec = {"task_ids": ["1", "2"], "harness_revision": "pin"}
+    records = import_results("scicode", spec, "base", *paths)
+    assert [record["score"] for record in records] == [0, 1]

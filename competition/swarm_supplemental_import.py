@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 from datetime import datetime
+from itertools import chain
 from pathlib import Path
 
 from competition.swarm_external_eval import verify_checkout
@@ -65,12 +66,12 @@ def _livecodebench_pro(results):
         yield f"{record['platform']}:{record['problem_id']}", {"score": score, "error": verdict if score is None else None}
 
 
-def import_results(suite, frozen, arm, input_path):
+def import_results(suite, frozen, arm, *input_paths):
     if suite in HARBOR:
-        raw = _harbor(input_path)
+        raw = chain.from_iterable(map(_harbor, input_paths))
     else:
         parse = {"swe-bench-verified": _verified, "scicode": _scicode, "livecodebench-pro": _livecodebench_pro}[suite]
-        raw = parse(_read(input_path))
+        raw = chain.from_iterable(parse(_read(path)) for path in input_paths)
     frozen_ids = frozen["task_ids"]
     by_task = {}
     for key, values in raw:
@@ -95,12 +96,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", choices=SUITES)
     parser.add_argument("arm", choices=ARMS)
-    for flag in ("manifest", "harness", "input", "output"):
+    for flag in ("manifest", "harness", "output"):
         parser.add_argument(f"--{flag}", required=True, type=Path)
+    parser.add_argument("--input", required=True, type=Path, action="append", help="Repeat for split-specific artifacts")
     args = parser.parse_args()
     frozen = _read(args.manifest)["suites"][args.suite]
     verify_checkout(args.harness, frozen["harness_revision"])
-    rows = import_results(args.suite, frozen, args.arm, args.input)
+    rows = import_results(args.suite, frozen, args.arm, *args.input)
     with args.output.open("x", encoding="utf-8") as stream:
         for row in rows:
             stream.write(json.dumps(row, allow_nan=False) + "\n")

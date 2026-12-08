@@ -92,6 +92,8 @@ Run each remaining suite at its manifest revision on the evaluation host. Select
 | SciCode | The official Inspect task with `--sample-id` and `--log-format json`. Run generated code in an isolated evaluation worker. [Harness](https://github.com/scicode-bench/SciCode/tree/e3158ea011d4235245a547460d3688d7ccbf9900/eval/inspect_ai) | Inspect JSON log |
 | LiveCodeBench Pro | The official C++ extraction and LightCPVerifier judge on the selected problems. [Harness](https://github.com/GavinZhengOI/LiveCodeBench-Pro/tree/d614eef4f95b3654bf0758c64e1194b2575850b8) | `benchmark_result.json` |
 
+SciCode IDs `3` and `19` are in the validation split. The other ten are in the test split. Import the two logs for each arm together with repeated `--input`. All 12 LiveCodeBench Pro test archives are present at testcase revision `5257736c0a4e30ba0949d41c56a257c323d9c600`. Preload those archives at that revision for both arms. [SciCode dataset](https://huggingface.co/datasets/SciCode1/SciCode/tree/4510f6a6aa27c43fad7b43da2c59602a86e88480) · [LiveCodeBench Pro test cases](https://huggingface.co/datasets/QAQAQAQAQ/LiveCodeBench-Pro-Testcase/tree/5257736c0a4e30ba0949d41c56a257c323d9c600)
+
 ```bash
 python -m competition.swarm_supplemental_import "$SUITE" "$ARM" \
   --manifest competition/swarm_eval_subsets.json --harness "$HARNESS_CHECKOUT" \
