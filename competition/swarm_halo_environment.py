@@ -14,6 +14,7 @@ from competition.swarm_calibration import (
     build_integrity_scorer,
     require_frozen_calibration,
 )
+from competition.swarm_daytona import build_competition_grading
 from competition.swarm_pilot import _rows, _statement
 from competition.swarm_prompt_cache import verify_first_turn
 from competition.swarm_role_workspaces import (
@@ -34,7 +35,7 @@ from halo.environments.tasks.coding.swarm_episode import (
     coding_role_messages,
     extract_program,
 )
-from halo.environments.tasks.coding.swarm_grading import build_swarm_grading, private_passed, public_feedback
+from halo.environments.tasks.coding.swarm_grading import private_passed, public_feedback
 from halo.environments.tasks.coding.swarm_reward import aggregate_team_reward
 from halo.environments.tasks.coding.verdicts import find_stated_float_tolerance
 
@@ -48,7 +49,7 @@ class SwarmHaloEnvironment(AsyncEnvironmentBase):
 
     def __init__(
         self, *, public_data_path, private_data_path, calibration_path, audit_cache_dir,
-        reviewer_tokens=_FINAL_TOKENS, sandbox_backend="modal", prompt_cache_path=None, **kwargs,
+        reviewer_tokens=_FINAL_TOKENS, sandbox_backend="daytona", prompt_cache_path=None, **kwargs,
     ):
         super().__init__(**kwargs)
         self.reviewer_tokens = reviewer_tokens
@@ -135,7 +136,7 @@ class SwarmHaloEnvironment(AsyncEnvironmentBase):
             return self._grading
 
     def _new_grader(self):
-        return build_swarm_grading(self._sandbox_backend, timeout=5.0, memory_limit_mb=1024, max_output_size=65536)
+        return build_competition_grading(self._sandbox_backend)
 
     def _grade_program(self, grader, program, cases, *, problem):
         row = self._public[problem]

@@ -23,6 +23,7 @@ def _request(model, key, instruction, data, *, max_tokens, temperature, reasonin
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--harder", action="store_true", help="Request the scheduling and reconciliation designs")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("choose a new output file")
@@ -30,21 +31,28 @@ def main():
     if not key:
         parser.error("set BASETEN_API_KEY")
     config = json.loads(PROVENANCE.read_text())
+    if args.harder:
+        config = config["harder_tasks"]
     settings = {name: config[name] for name in ("temperature", "reasoning_effort")}
     model = config["model"]
     candidates, author_usage = _request(
-        model, key, config["author_instruction"], "Generate the four independent original designs.",
+        model, key, config["author_instruction"],
+        config.get("author_input", "Generate the four independent original designs."),
         max_tokens=config["author_max_tokens"], **settings,
     )
     tasks = candidates["tasks"]
     slugs = {task["slug"] for task in tasks}
-    if len(tasks) != 4 or len(slugs) != 4:
-        raise ValueError("Expected four distinct original task proposals")
+    expected = 2 if args.harder else 4
+    if len(tasks) != expected or len(slugs) != expected:
+        raise ValueError(f"Expected {expected} distinct original task proposals")
+    if args.harder:
+        for family, task in zip(("service", "artifact"), tasks, strict=True):
+            task["family"] = family
     reviews, judge_usage = _request(
         model, key, config["judge_instruction"], json.dumps(candidates),
         max_tokens=config["judge_max_tokens"], **settings,
     )
-    if len(reviews["reviews"]) != 4 or {review["slug"] for review in reviews["reviews"]} != slugs:
+    if len(reviews["reviews"]) != expected or {review["slug"] for review in reviews["reviews"]} != slugs:
         raise ValueError("Expected one independent review for each proposal")
     with args.out.open("x") as stream:
         json.dump(

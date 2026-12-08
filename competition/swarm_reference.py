@@ -12,10 +12,11 @@ from itertools import batched
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from competition.swarm_daytona import build_competition_grading
 from competition.swarm_role_workspaces import WORKSPACE_FAMILIES, RoleWorkspaces
 from halo.environments.sandbox.results import SandboxInfraError, run_reporting_faults
 from halo.environments.tasks.coding.grading import GradingSpec
-from halo.environments.tasks.coding.swarm_grading import build_swarm_grading, private_passed
+from halo.environments.tasks.coding.swarm_grading import private_passed
 from halo.environments.tasks.coding.verdicts import find_stated_float_tolerance
 
 
@@ -273,7 +274,7 @@ def main() -> None:
     parser.add_argument("mode", choices=("preflight", "regrade"))
     for key in ("data", "out"):
         parser.add_argument(f"--{key}", type=Path, required=True)
-    parser.add_argument("--backend", choices=("bubblewrap", "modal"), required=True)
+    parser.add_argument("--backend", choices=("bubblewrap", "modal", "daytona"), required=True)
     parser.add_argument("--timeout", type=float, default=5)
     parser.add_argument("--memory-mb", type=int, default=1024)
     parser.add_argument("--output-chars", type=int, default=65536)
@@ -302,7 +303,7 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     with (args.out / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        spec = build_swarm_grading(
+        spec = build_competition_grading(
             args.backend,
             timeout=args.timeout,
             memory_limit_mb=args.memory_mb,

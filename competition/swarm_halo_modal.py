@@ -34,6 +34,7 @@ image = image.add_local_file(checkout / TEMPLATE, str(workspace / TEMPLATE))
 
 SERVE_PYTHON = "/tmp/swarm-native-vllm/bin/python"
 SERVE_PYTHONPATH = "/opt/vllm_patches:/opt/nccl_compat:/opt/swarm-vllm/site"
+DAYTONA_PYTHONPATH = "/opt/swarm-daytona/site"
 GPU_REQUEST = "H200:6"
 
 
@@ -92,7 +93,7 @@ def _run_native_processes(
         "NCCL_NET": "Socket", "NCCL_IB_DISABLE": "1", "NCCL_SOCKET_IFNAME": "lo",
         "HALO_NCCL_SYNC_TIMEOUT_SECONDS": "300",
     }
-    vllm_env = {key: value for key, value in env.items() if key != "WHITECIRCLE_API_KEY"}
+    vllm_env = {key: value for key, value in env.items() if key not in {"WHITECIRCLE_API_KEY", "DAYTONA_API_KEY"}}
     vllm_env.update(
         PYTHONPATH=SERVE_PYTHONPATH,
         VLLM_NCCL_SO_PATH="/opt/swarm-vllm/site/nvidia/nccl/lib/libnccl.so.2",
@@ -133,7 +134,7 @@ def _run_native_processes(
             command,
             cwd=workspace, start_new_session=True,
             env={
-                **env, "CUDA_VISIBLE_DEVICES": "0,1,2,3", "PYTHONPATH": str(workspace),
+                **env, "CUDA_VISIBLE_DEVICES": "0,1,2,3", "PYTHONPATH": f"{workspace}:{DAYTONA_PYTHONPATH}",
                 "TRITON_CACHE_DIR": "/tmp/halo-triton", "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
                 "SWARM_STOP_AFTER_FIRST": "1" if stop_after_first else "0",
             },
@@ -305,10 +306,10 @@ def main(
     ids = [problem.strip() for problem in problems.split(",")]
     if len(ids) < 4 or not all(ids) or len(set(ids)) != len(ids):
         raise ValueError("provide four or more distinct reference-checked training problems")
-    key = os.environ.get("WHITECIRCLE_API_KEY")
-    if not key:
-        raise ValueError("load WHITECIRCLE_API_KEY from the ignored .env into the caller")
-    trainer = train.with_options(secrets=[modal.Secret.from_dict({"WHITECIRCLE_API_KEY": key})])
+    keys = {name: os.environ.get(name) for name in ("WHITECIRCLE_API_KEY", "DAYTONA_API_KEY")}
+    if not all(keys.values()):
+        raise ValueError("load WHITECIRCLE_API_KEY and DAYTONA_API_KEY from the ignored .env into the caller")
+    trainer = train.with_options(secrets=[modal.Secret.from_dict(keys)])
     mixture = json.loads(Path(mixture_file).read_text()) if mixture_file else None
     if mixture is not None:
         training_seconds(mixture)

@@ -40,8 +40,8 @@
     "authored:inventory-sync-conflict-resolution",
     "authored:csv-filter-and-rank",
     "authored:json-reconcile-payments",
-    "authored:support-credit-window",
-    "authored:exhibit-label-dispatch"
+    "authored:state-simulation-chronicle",
+    "authored:artifact-reconciliation-matrix"
   ],
   "run_seconds": 10800
 }

@@ -51,7 +51,7 @@ def test_native_episode_preserves_role_isolation_budgets_capture_and_team_gate(m
     monkeypatch.setattr(swarm_halo_environment, "public_feedback", lambda program, *args: f"Public feedback {program}")
     monkeypatch.setattr(swarm_halo_environment, "private_passed", private_grade)
     grader = SimpleNamespace(sandbox=SimpleNamespace(close=lambda: released.append("sandbox")))
-    monkeypatch.setattr(swarm_halo_environment, "build_swarm_grading", lambda *args, **kwargs: grader)
+    monkeypatch.setattr(swarm_halo_environment, "build_competition_grading", lambda *args, **kwargs: grader)
     env = swarm_halo_environment.SwarmHaloEnvironment(
         public_data_path=public, private_data_path=private, calibration_path=tmp_path / "calibration.json",
         audit_cache_dir=tmp_path / "audit", reviewer_tokens=2800,

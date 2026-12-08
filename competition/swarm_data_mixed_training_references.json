@@ -5,6 +5,7 @@
     "authored:aperture-fog-exposure",
     "authored:archive-bundle-pairs",
     "authored:archive-prefix-batch",
+    "authored:artifact-reconciliation-matrix",
     "authored:batch-component-numbers",
     "authored:battery-open-circuit-fit",
     "authored:bench-pair-labels",
@@ -81,7 +82,6 @@
     "authored:order-fulfillment-state-machine",
     "authored:packaging-adjacent-runs",
     "authored:packing-regions",
-    "authored:paddle-return",
     "authored:parade-rotation-score",
     "authored:parcel-free-space",
     "authored:parcel-label-collisions",
@@ -96,7 +96,6 @@
     "authored:radiometer-phase",
     "authored:recycling-close-shift",
     "authored:reef-dye-mass",
-    "authored:rehearsal-cue-sheet",
     "authored:rental-coupons",
     "authored:river-sensor-memo",
     "authored:sampling-even-lines",
@@ -110,6 +109,7 @@
     "authored:spring-network-calibration",
     "authored:stage-mass-centroid",
     "authored:staging-release-asset",
+    "authored:state-simulation-chronicle",
     "authored:station-label",
     "authored:stratified-heat-mixing",
     "authored:studio-clock",
@@ -147,11 +147,11 @@
     "codeforces:158D"
   ],
   "settings": {
-    "backend": "modal",
+    "backend": "daytona",
     "memory_mb": 1024,
     "output_chars": 65536,
-    "private_sha256": "e409d9fdd947f5af897e7e2a4214216cbf97cc0367198968f0521b12572f57a9",
-    "public_sha256": "01b6f2f98f6908c0808a61607bef143b20a43c0e41aea933efa6e8cce5eb89d5",
+    "private_sha256": "6dd6d6fc4c445a9924e60eb986fbdfee42753be287ddf6a2393d4c3ac9eca6ce",
+    "public_sha256": "821b9844cf6d333d32b1015df99c45c5d808e25ae96c3ab8a90c55304dfebcda",
     "timeout": 5
   }
 }

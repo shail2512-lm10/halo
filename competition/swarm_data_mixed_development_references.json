@@ -39,7 +39,7 @@
     "authored:woodcut-rotation"
   ],
   "settings": {
-    "backend": "modal",
+    "backend": "daytona",
     "memory_mb": 1024,
     "output_chars": 65536,
     "private_sha256": "c5df663d8a3d92bab1d2c36ae0ed75c737bfeb8b6a8e9d91640ae758f935ae8b",

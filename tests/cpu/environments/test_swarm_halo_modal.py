@@ -32,6 +32,7 @@ def test_native_training_uses_two_disjoint_replicas_and_releases_them_on_failure
         raise subprocess.CalledProcessError(1, started[2][0])
 
     monkeypatch.setenv("WHITECIRCLE_API_KEY", "local-test")
+    monkeypatch.setenv("DAYTONA_API_KEY", "local-daytona-test")
     monkeypatch.setattr(launcher.subprocess, "Popen", popen)
     monkeypatch.setattr(launcher, "_stop_process", stopped.append)
     monkeypatch.setattr(launcher, "_wait_for_rollout_servers", lambda servers, *, deadline: probes.extend(servers))
@@ -47,12 +48,14 @@ def test_native_training_uses_two_disjoint_replicas_and_releases_them_on_failure
         assert args[args.index("--weight-transfer-config") + 1] == '{"backend":"nccl"}'
         assert kwargs["env"]["CUDA_VISIBLE_DEVICES"] == str(4 + index)
         assert "WHITECIRCLE_API_KEY" not in kwargs["env"]
+        assert "DAYTONA_API_KEY" not in kwargs["env"]
         assert probes[index][1] is process
 
     train_args, train_kwargs, _ = started[2]
     assert train_args[-2:] == ["competition.swarm_halo_train", str(config)]
     assert train_kwargs["env"]["CUDA_VISIBLE_DEVICES"] == "0,1,2,3"
     assert train_kwargs["env"]["WHITECIRCLE_API_KEY"] == "local-test"
+    assert train_kwargs["env"]["DAYTONA_API_KEY"] == "local-daytona-test"
     assert stopped == [item[2] for item in reversed(started)]
 
 
@@ -74,7 +77,7 @@ def test_native_config_loads_through_halo_and_keeps_private_tests_out_of_the_dat
     frozen.write_text("{}")
     preflight = tmp_path / "preflight.json"
     preflight.write_text(json.dumps({"passed": ids, "failed": [], "settings": {
-        "backend": "modal", "timeout": 5.0, "memory_mb": 1024, "output_chars": 65536,
+        "backend": "daytona", "timeout": 5.0, "memory_mb": 1024, "output_chars": 65536,
         "public_sha256": swarm_halo_config._digest(public), "private_sha256": swarm_halo_config._digest(private),
     }}))
     monkeypatch.setattr(swarm_halo_config, "require_frozen_calibration", lambda _: {})
@@ -91,6 +94,7 @@ def test_native_config_loads_through_halo_and_keeps_private_tests_out_of_the_dat
     assert settings["train_on_sampled_tokens"] is True
     assert settings["rollout_max_episode_tokens"] == 8192
     assert settings["environment_kwargs"]["reviewer_tokens"] == 2800
+    assert settings["environment_kwargs"]["sandbox_backend"] == "daytona"
     assert settings["save_total_limit"] is None
     parser = HaloArgumentParser((
         environmental.EnvironmentalGRPOScriptArguments, environmental.EnvironmentConfig, environmental.AsyncRolloutConfig,

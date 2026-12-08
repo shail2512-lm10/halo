@@ -328,9 +328,6 @@ def _terminal_records():
 
 # The service records describe local state transitions with no service or network credentials.
 _SERVICES = (
-    ("paddle-return", "Record returns for paddles 7 and 5 in that order. Remove them from checked_out, "
-     "then append their IDs to available in return order.",
-     {"available": [3, 9], "checked_out": [5, 7, 11]}, {"available": [3, 9, 7, 5], "checked_out": [11]}),
     ("recycling-close-shift", "Close the active counter by adding today's count into total, setting today's "
      "count to zero, and incrementing the shift number.",
      {"shift": 17, "today": 28, "total": 221}, {"shift": 18, "today": 0, "total": 249}),
@@ -451,7 +448,7 @@ def _service_records():
             "colons, and a trailing newline."
         )
         yield _record(
-            "train" if index < 19 else "valid", "service", slug, statement,
+            "train" if index < 18 else "valid", "service", slug, statement,
             {filename: _json(before)}, {filename: _json(after)},
         )
     for index, (slug, service, target, first, before, after, second, future_before, future_after) in enumerate(
@@ -475,10 +472,6 @@ def _service_records():
 
 
 _ARTIFACTS = (
-    ("rehearsal-cue-sheet", {"notes.txt": "bell before spoken intro; harp under map reveal; silence for blackout\n"},
-     "Write cues.tsv with header trigger<TAB>action. Use the trigger names intro, map, blackout in performance order "
-     "and the one-word actions from the notes.",
-     {"cues.tsv": "trigger\taction\nintro\tbell\nmap\tharp\nblackout\tsilence\n"}),
     ("volunteer-roles-card", {"brief.txt": "Ken registered for floor setup. Dora and Eric share check-in. Lia is backup.\n"},
      "Create roles.txt with one line per role in order setup, check-in, backup. Use role= followed by the volunteer "
      "names, preserving notes order and joining shared names with /.",
@@ -585,7 +578,7 @@ _ARTIFACTS = (
 def _artifact_records():
     for index, (slug, source, task, output) in enumerate(_ARTIFACTS):
         yield _record(
-            "train" if index < 21 else "valid", "artifact", slug,
+            "train" if index < 20 else "valid", "artifact", slug,
             f"{task} End every output line with a newline.", source, output,
         )
 

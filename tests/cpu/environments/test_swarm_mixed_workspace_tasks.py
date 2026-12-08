@@ -101,5 +101,22 @@ def test_reviewed_synthetic_tasks_remain_training_only():
         assert set(fixture["files"]).isdisjoint(fixture["writable"])
 
 
+def test_hard_synthetic_references_cover_conflicts_and_boundary_states():
+    tasks = {row["public"]["problem_id"]: row for row in authored_workspaces()}
+    schedule = tasks["authored:state-simulation-chronicle"]
+    assert schedule["split"] == "train"
+    assert schedule["private"]["reference_files"]["schedule.csv"].splitlines()[1:] == [
+        "J1,4,6", "J2,0,3", "J3,1,3", "J4,2,5", "J5,4,7",
+        "J6,3,4", "J7,6,8", "J8,8,10", "J9,queued,queued",
+    ]
+    reconciliation = tasks["authored:artifact-reconciliation-matrix"]
+    assert reconciliation["split"] == "train"
+    assert reconciliation["private"]["reference_files"]["reconciliation.csv"].splitlines()[1:] == [
+        "C1,5,1,6,OK", "C2,3,1,4,OK", "C3,7,1,8,OK", "C4,2,0,2,MISMATCH",
+        "C6,4,-2,2,CLAMPED", "C9,3,2,5,OK", "C10,5,-1,4,OK",
+        "C11,2,-2,0,REMOVED", "C12,0,4,4,OK",
+    ]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

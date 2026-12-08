@@ -154,7 +154,7 @@ async def collect(args):
     public = _rows(paths[0])
     checked = require_reference_preflight(
         args.preflight, problem_ids=public, public_sha256=_digest(paths[0]), private_sha256=_digest(paths[1]),
-        backend="modal", timeout=5.0, memory_mb=1024, output_chars=65536,
+        backend="daytona", timeout=5.0, memory_mb=1024, output_chars=65536,
     )
     selected = []
     families = (args.retest_family,) if args.retest_family else FAMILIES

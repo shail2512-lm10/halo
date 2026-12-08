@@ -30,5 +30,30 @@
     "support-credit-window",
     "exhibit-label-dispatch"
   ],
-  "review": "The outside judge accepted the four design sketches. The checked-in fixtures resolve timestamp, tie-breaking, file workflow and coverage ambiguities and compute expected states independently."
+  "review": "The outside judge accepted the four design sketches. The checked-in fixtures resolve timestamp, tie-breaking, file workflow and coverage ambiguities and compute expected states independently.",
+  "harder_tasks": {
+    "model": "openai/gpt-oss-120b",
+    "slugs": [
+      "state-simulation-chronicle",
+      "artifact-reconciliation-matrix"
+    ],
+    "usage": {
+      "author": {
+        "prompt_tokens": 286,
+        "completion_tokens": 1418
+      },
+      "judge": {
+        "prompt_tokens": 1539,
+        "completion_tokens": 1020
+      }
+    },
+    "author_instruction": "Design two original difficult tasks for a file-workspace agent with exactly four tool calls. One task is a fictional service state simulation and one is an artifact reconciliation. Each uses at most two small text files and at most one output file. Make each require four or more interacting business rules, out-of-order inputs or multiple revisions, deterministic tie-breaking, and exact semantic state transitions on 8 to 12 entries. Test several interacting edge cases. Difficulty should come from reasoning. Provide explicit rules sufficient for a single correct output. All cases are fictional and involve no security work, web access, credentials, personal data, or benchmark examples. Return JSON object tasks with exactly two entries. Set family to the literal string service for the first entry and artifact for the second. Each also has slug, statement, fixtures (filename to string), output_path, and rationale. Do not provide a solution or executable code. Use small integer quantities and integer times.",
+    "fixture_changes": "The checked-in tasks specify single-valued ordering and status precedence, exercise competing jobs and missing capacity, and include revised adjustments, clamping, new and removed components, and a mismatched count. The references execute these explicit rules independently.",
+    "judge_instruction": "Review these fictional exercise designs independently. For each task, trace its supplied cases enough to identify contradictions, unexercised edge cases and implicit tie-breaks. Count the interacting rules and estimate the number of file calls. Return JSON object reviews with slug, feasibility, difficulty_reason, coverage_gaps and clarifications fields. Express design judgment only, with no measured model success or reward claims.",
+    "author_input": "Produce both difficult, independent designs.",
+    "author_max_tokens": 5100,
+    "judge_max_tokens": 5100,
+    "temperature": 0.3,
+    "reasoning_effort": "low"
+  }
 }

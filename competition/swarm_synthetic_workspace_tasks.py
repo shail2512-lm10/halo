@@ -176,8 +176,105 @@ def _dispatch():
     )
 
 
-# Four Baseten-authored prototypes are recorded in swarm_synthetic_provenance.json.
+def _job_schedule():
+    # id, ready tick, priority, processing ticks, expedited at an optional tick
+    jobs = (
+        ("J5", 3, 2, 3, 4), ("J2", 0, 2, 3, 0), ("J8", 8, 1, 2, None),
+        ("J4", 1, 1, 3, 3), ("J1", 0, 2, 2, None), ("J6", 3, 1, 1, None),
+        ("J3", 1, 1, 2, None), ("J7", 5, 2, 2, 6), ("J9", 8, 1, 3, None),
+    )
+    capacity = [1, 1, 1, 1, 2, 0, 1, 2, 1]
+    waiting = set(jobs)
+    schedule = {}
+    for tick, slots in enumerate(capacity):
+        eligible = sorted(
+            (job for job in waiting if job[1] <= tick),
+            key=lambda job: (0 if job[4] is not None and job[4] <= tick else job[2], job[1], job[0]),
+        )
+        for job in eligible[:slots]:
+            waiting.remove(job)
+            schedule[job[0]] = (tick, tick + job[3])
+    result = "".join(
+        f"{job},{schedule[job][0]},{schedule[job][1]}\n" if job in schedule else f"{job},queued,queued\n"
+        for job, *_ in sorted(jobs)
+    )
+    return (
+        "state-simulation-chronicle",
+        "Schedule the fictional finishing line for ticks 0 through 8. Read jobs.csv and slots.csv. "
+        "Each tick has a fresh allocation of start slots. A job joins the queue at ready and stays there until started. "
+        "At the beginning of each tick, any waiting job whose boost time has arrived takes priority 0. "
+        "A blank boost means no boost. Fill the tick's slots from waiting jobs by lowest priority number, then earliest "
+        "ready tick, then ascending job ID. Started jobs leave the queue immediately and finish at start plus duration. "
+        "Finishes do not consume start slots and boosts do not change started jobs. Retain finishes after tick 8. "
+        "Write schedule.csv with header job,start,finish. Sort by job ID and use queued in both time columns for "
+        "a job still waiting after tick 8. End every line with a newline.",
+        {
+            "jobs.csv": "job,ready,priority,duration,boost\n" + "".join(
+                f"{job},{ready},{priority},{duration},{boost if boost is not None else ''}\n"
+                for job, ready, priority, duration, boost in jobs
+            ),
+            "slots.csv": "tick,slots\n" + "".join(f"{tick},{slots}\n" for tick, slots in enumerate(capacity)),
+        },
+        {"schedule.csv": "job,start,finish\n" + result},
+    )
+
+
+def _inventory_revisions():
+    initial = {"C1": 5, "C2": 3, "C3": 7, "C4": 2, "C6": 4, "C9": 3, "C10": 5, "C11": 2}
+    reported = {"C1": 6, "C2": 4, "C3": 8, "C4": 1, "C6": 2, "C9": 5, "C10": 4, "C12": 4}
+    # Batch, component, revision, delta. The latest revision for each pair replaces the earlier entry.
+    corrections = (
+        (2, "C1", 1, 2), (1, "C4", 1, -4), (1, "C3", 2, -1), (2, "C10", 1, -1),
+        (1, "C3", 1, 6), (1, "C6", 1, -5), (2, "C6", 1, 0), (3, "C12", 1, 2),
+        (3, "C2", 1, 1), (2, "C1", 2, 1), (3, "C4", 1, 2), (2, "C11", 1, 3),
+    )
+    revisions = {}
+    for batch, component, revision, delta in corrections:
+        key = (batch, component)
+        if key not in revisions or revision > revisions[key][0]:
+            revisions[key] = revision, delta
+    counts = dict.fromkeys(reported, 0) | initial
+    clamped = set()
+    for batch in range(1, 4):
+        for component in reported:
+            candidate = counts[component] + revisions.get((batch, component), (0, 0))[1]
+            if candidate < 0:
+                clamped.add(component)
+            counts[component] = max(0, candidate)
+            if batch == 2 and int(component[1:]) % 3 == 0:
+                counts[component] += 2
+    lines = ["component,initial,net,final,status\n"]
+    for component in sorted(initial.keys() | reported.keys(), key=lambda item: int(item[1:])):
+        start = initial.get(component, 0)
+        ending = counts[component] if component in reported else 0
+        if component not in reported:
+            status = "REMOVED"
+        elif ending != reported[component]:
+            status = "MISMATCH"
+        else:
+            status = "CLAMPED" if component in clamped else "OK"
+        lines.append(f"{component},{start},{ending - start},{ending},{status}\n")
+    return (
+        "artifact-reconciliation-matrix",
+        "Build reconciliation.csv from the opening.csv counts and audit.json. Audit has reported closing counts "
+        "and adjustment rows written as [batch, component, revision, delta]. For each (batch, component) keep only "
+        "the highest revision and process batches 1, 2, 3 in order. Start a newly reported component at zero. "
+        "For each reported component, apply its selected delta or zero, clamp a negative count to zero immediately, "
+        "and remember every component that was clamped. After batch 2 adjustments and clamping, add two to the count "
+        "of each reported component whose numeric ID is divisible by three. An opening-only component closes at zero "
+        "and ignores adjustments. Report computed counts and net as final minus initial. Choose status in this order "
+        "REMOVED for opening-only, MISMATCH if computed and reported closings differ, CLAMPED if they match and a clamp "
+        "occurred, OK otherwise. Use header component,initial,net,final,status. Include the union of component IDs "
+        "sorted by numeric suffix and end every line with a newline.",
+        {
+            "opening.csv": "component,count\n" + "".join(f"{key},{value}\n" for key, value in initial.items()),
+            "audit.json": _json({"reported": reported, "adjustments": corrections}),
+        },
+        {"reconciliation.csv": "".join(lines)},
+    )
+
+
 SYNTHETIC_WORKSPACES = {
-    "service": (_orders, _inventory, _credits),
-    "artifact": (_ranked_csv, _invoices, _dispatch),
+    "service": (_orders, _inventory, _credits, _job_schedule),
+    "artifact": (_ranked_csv, _invoices, _dispatch, _inventory_revisions),
 }

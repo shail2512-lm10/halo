@@ -37,6 +37,7 @@ def _json_lines(rows):
 
 def prepare_native_config(
     config, *, data, preflight, calibration, output, model, problems, steps=2, reviewer_tokens=4096, mixture=None,
+    sandbox_backend="daytona",
 ):
     """Pin checked training inputs and write a native config for four FSDP2 ranks."""
     config, data, preflight, calibration, output, model = map(Path, (config, data, preflight, calibration, output, model))
@@ -52,7 +53,7 @@ def prepare_native_config(
     public = _rows(public_path)
     verified = require_reference_preflight(
         preflight, problem_ids=public, public_sha256=_digest(public_path), private_sha256=_digest(private_path),
-        backend="modal", timeout=5.0, memory_mb=1024, output_chars=65536,
+        backend=sandbox_backend, timeout=5.0, memory_mb=1024, output_chars=65536,
     )
     if not set(problems) <= verified:
         raise ValueError("all native swarm training problems must pass the matching reference preflight")
@@ -78,7 +79,7 @@ def prepare_native_config(
         "environment_kwargs": {
             "public_data_path": str(selected_public), "private_data_path": str(selected_private),
             "calibration_path": str(inputs / "frozen.json"), "audit_cache_dir": str(output / "audits"),
-            "reviewer_tokens": reviewer_tokens,
+            "reviewer_tokens": reviewer_tokens, "sandbox_backend": sandbox_backend,
         },
         "dataset": [str(dataset)], "prompt_field": "prompt", "context_fields": ["problem_id"],
         "eval_strategy": "no", "report_to": "none", "log_completions": False,

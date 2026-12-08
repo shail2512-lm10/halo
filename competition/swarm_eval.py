@@ -17,12 +17,13 @@ import requests
 from huggingface_hub import hf_hub_download
 
 from competition.swarm_data_selection import LCB_DATASET, LCB_REVISION, SCORER_REVISION, evaluation_key
+from competition.swarm_daytona import build_competition_grading
 from competition.swarm_eval_client import VllmGenerator
 from competition.swarm_eval_report import SEEDS, WORKFLOWS, frozen_problems
 from halo.environments.sandbox.modal_sandbox import require_modal
 from halo.environments.tasks.coding.contest_datasets import decode_test_payload, format_titled_statement
 from halo.environments.tasks.coding.swarm_episode import run_episode
-from halo.environments.tasks.coding.swarm_grading import build_swarm_grading, private_passed, public_feedback
+from halo.environments.tasks.coding.swarm_grading import private_passed, public_feedback
 
 SCORER_BLOB = "ecc89474b813cb552ae060a53b3a7da534476968"
 # Runs only as the sandbox guest. A failing test's inputs and expected outputs stay inside the guest.
@@ -294,7 +295,7 @@ def main():
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--checkpoint", required=True, help="Model name of the running vLLM server")
     parser.add_argument("--revision", help="Expected immutable model revision or native checkpoint alias")
-    parser.add_argument("--backend", choices=("bubblewrap", "modal"), default="bubblewrap")
+    parser.add_argument("--backend", choices=("bubblewrap", "modal", "daytona"), default="daytona")
     parser.add_argument("--endpoint", default="http://localhost:8000/v1")
     parser.add_argument("--workflow", choices=WORKFLOWS, required=True)
     parser.add_argument("--seed", type=int, choices=SEEDS, required=True)
@@ -311,7 +312,7 @@ def main():
         parser.error("timeout, memory, and serving GPU count must be positive")
     if args.rollout_gpu and (not args.endpoint.startswith("modal://") or args.gpu_count != 1):
         parser.error("--rollout-gpu requires a Modal replica endpoint and --gpu-count 1")
-    spec = build_swarm_grading(
+    spec = build_competition_grading(
         args.backend,
         modal_image=scorer_image() if args.backend == "modal" else None,
         timeout=args.public_timeout,
