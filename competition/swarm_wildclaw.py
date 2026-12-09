@@ -3,24 +3,28 @@
 import json
 import re
 import secrets
+import time
+from collections import Counter, defaultdict, deque
 from contextlib import contextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from textwrap import dedent
 from threading import Thread
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from competition.swarm_outside_models import OutsideModel, retry_seconds
+
 SEARCH_PROVIDERS = ("firecrawl", "tavily", "linkup")
-JUDGE_PROVIDERS = ("baseten", "nebius")
-JUDGE_URLS = {
-    "baseten": "https://inference.baseten.co/v1",
-    "nebius": "https://api.tokenfactory.us-north1.nebius.com/v1",
+_SEARCH_UNITS = {"firecrawl": (2, "credits"), "tavily": (1, "credits"), "linkup": (1, "requests")}
+_SEARCH_USAGE_URLS = {
+    "firecrawl": "https://api.firecrawl.dev/v2/team/credit-usage",
+    "tavily": "https://api.tavily.com/usage",
 }
-JUDGE_KEYS = {"baseten": "BASETEN_API_KEY", "nebius": "NEBIUS_TOKEN_FACTORY_API_KEY"}
 JUDGE_OUTPUT_TOKENS = 16384
 _MAX_BODY = 512 * 1024
 _SEARCH_LIMIT = 5
@@ -36,14 +40,18 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _post(url, key, body):
+def _provider_request(url, key, body=None):
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-    request = Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
+    request = Request(url, data=json.dumps(body).encode() if body is not None else None, headers=headers)
     with build_opener(_NoRedirect()).open(request, timeout=40) as response:
         content = response.read(_MAX_BODY + 1)
     if len(content) > _MAX_BODY:
         raise ValueError("Provider response exceeds the evaluation byte limit")
     return json.loads(content)
+
+
+def _post(url, key, body):
+    return _provider_request(url, key, body)
 
 
 def search(provider, key, query):
@@ -82,6 +90,149 @@ def search(provider, key, query):
     ][:_SEARCH_LIMIT]}
 
 
+def _remaining(limit, used):
+    if type(limit) is int and type(used) is int and limit >= 0 and used >= 0:
+        return max(0, limit - used)
+    return None
+
+
+def credit_snapshot(provider, key):
+    """Return only usage limits and counts from the provider, with an unknown balance when unreported."""
+    if provider == "linkup":
+        return {"status": "unsupported", "remaining": None}
+    try:
+        reply = _provider_request(_SEARCH_USAGE_URLS[provider], key)
+        if provider == "firecrawl":
+            left = reply["data"]["remainingCredits"]
+            if type(left) is not int or left < 0:
+                raise ValueError("Invalid Firecrawl credit count")
+            return {"status": "observed", "remaining": left}
+        api_key = reply["key"]
+        account = reply["account"]
+        key_remaining = _remaining(api_key.get("limit"), api_key.get("usage"))
+        plan_remaining = _remaining(account.get("plan_limit"), account.get("plan_usage"))
+        paygo_remaining = _remaining(account.get("paygo_limit"), account.get("paygo_usage"))
+        account_remaining = plan_remaining + (paygo_remaining or 0) if plan_remaining is not None else None
+        caps = [value for value in (key_remaining, account_remaining) if value is not None]
+        return {
+            "status": "observed",
+            "remaining": min(caps) if caps else None,
+            "key_remaining": key_remaining,
+            "plan_remaining": plan_remaining,
+            "paygo_remaining": paygo_remaining,
+        }
+    except (URLError, TimeoutError, AttributeError, KeyError, TypeError, ValueError):
+        return {"status": "unavailable", "remaining": None}
+
+
+@dataclass(frozen=True)
+class SearchAllocation:
+    provider: str
+    budget: int
+    requests_per_minute: int
+
+    def __post_init__(self):
+        if self.provider not in SEARCH_PROVIDERS or type(self.budget) is not int or self.budget <= 0:
+            raise ValueError("Each search provider needs a positive budget in its native units")
+        if type(self.requests_per_minute) is not int or self.requests_per_minute <= 0:
+            raise ValueError("Each search provider needs a positive requests-per-minute cap")
+
+
+class SearchRouter:
+    """Share successful normalized-query results and budgets across the two checkpoint arms."""
+
+    def __init__(self, allocations, keys, *, snapshots=None):
+        self._allocations = tuple(allocations)
+        names = [allocation.provider for allocation in self._allocations]
+        if not names or len(set(names)) != len(names) or set(keys) != set(names) or not all(keys.values()):
+            raise ValueError("Provide one budget, rate and host credential per distinct search provider")
+        self._keys = dict(keys)
+        self._snapshots = snapshots or {provider: {"status": "unchecked", "remaining": None} for provider in names}
+        self._limits = {}
+        for allocation in self._allocations:
+            left = self._snapshots[allocation.provider]["remaining"]
+            self._limits[allocation.provider] = allocation.budget if left is None else min(left, allocation.budget)
+        self._reserved = Counter()
+        self._recent = defaultdict(deque)
+        self._cooldowns = {}
+        self._exhausted = set()
+        self._cache = {}
+        self._usage = defaultdict(lambda: defaultdict(Counter))
+        self._routes = []
+
+    def search(self, arm, query, task_id=None):
+        query = " ".join(query.split())
+        call = {"arm": arm, "task_id": task_id, "query_sha256": sha256(query.encode()).hexdigest()}
+        if query in self._cache:
+            provider, result = self._cache[query]
+            self._usage[arm][provider]["cache_hits"] += 1
+            self._routes.append({**call, "provider": provider, "outcome": "cache_hit"})
+            return result
+        now = time.monotonic()
+        for allocation in self._allocations:
+            provider = allocation.provider
+            cost, _ = _SEARCH_UNITS[provider]
+            if (
+                provider in self._exhausted or now < self._cooldowns.get(provider, 0)
+                or self._reserved[provider] + cost > self._limits[provider]
+            ):
+                continue
+            recent = self._recent[provider]
+            while recent and recent[0] <= now - 60:
+                recent.popleft()
+            if len(recent) >= allocation.requests_per_minute:
+                continue
+            recent.append(now)
+            self._reserved[provider] += cost
+            self._usage[arm][provider]["attempts"] += 1
+            try:
+                result = search(provider, self._keys[provider], query)
+            except HTTPError as exc:
+                status = exc.code
+                retry = exc.headers.get("Retry-After") if exc.headers else None
+                exc.close()
+                self._routes.append({**call, "provider": provider, "http_status": status, "outcome": "http_error"})
+                if status == 429:
+                    self._cooldowns[provider] = time.monotonic() + retry_seconds(retry)
+                    self._usage[arm][provider]["rate_errors"] += 1
+                elif status == 402 or (provider == "tavily" and status in {432, 433}):
+                    self._exhausted.add(provider)
+                    self._usage[arm][provider]["quota_errors"] += 1
+                elif status in {401, 403}:
+                    self._exhausted.add(provider)
+                    self._usage[arm][provider]["credential_errors"] += 1
+                else:
+                    raise
+                continue
+            self._cache[query] = (provider, result)
+            self._usage[arm][provider]["successes"] += 1
+            self._routes.append({**call, "provider": provider, "outcome": "success"})
+            return result
+        self._routes.append({**call, "outcome": "unavailable"})
+        raise ValueError("WildClaw search unavailable under the configured provider budgets and rates")
+
+    def provenance(self):
+        """Record caps and use by arm without credentials or query content."""
+        return {
+            "policy": "ordered fallback and shared whitespace-normalized query cache",
+            "order": [allocation.provider for allocation in self._allocations],
+            "providers": {
+                allocation.provider: {
+                    "units": _SEARCH_UNITS[allocation.provider][1],
+                    "configured_budget": allocation.budget,
+                    "effective_budget": self._limits[allocation.provider],
+                    "requests_per_minute": allocation.requests_per_minute,
+                    "snapshot": self._snapshots[allocation.provider],
+                    "reserved": self._reserved[allocation.provider],
+                }
+                for allocation in self._allocations
+            },
+            "cached_queries": len(self._cache),
+            "usage": {arm: {name: dict(stats) for name, stats in providers.items()} for arm, providers in self._usage.items()},
+            "routes": self._routes.copy(),
+        }
+
+
 @dataclass(frozen=True)
 class Judge:
     provider: str
@@ -89,25 +240,10 @@ class Judge:
     model: str
 
     def __post_init__(self):
-        parsed = urlsplit(self.url)
-        host = parsed.hostname or ""
-        match self.provider:
-            case "baseten":
-                valid_host = host == "inference.baseten.co" or host.endswith(".api.baseten.co")
-            case "nebius":
-                valid_host = re.fullmatch(r"api\.tokenfactory(?:\.[a-z0-9-]+)?\.nebius\.com", host)
-            case _:
-                valid_host = False
-        if (
-            not valid_host or parsed.scheme != "https" or parsed.port not in (None, 443)
-            or parsed.username is not None or parsed.query or parsed.fragment or not parsed.path.endswith("/v1")
-            or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9/._-]*", self.model)
-            or "glimmer" in self.model.lower()
-        ):
-            raise ValueError("Supply a Baseten or Nebius HTTPS /v1 judge endpoint and model")
+        OutsideModel(self.provider, self.model, self.url)
 
-    def complete(self, key, body):
-        """Forward the pinned judge's existing rubric prompt with a token limit."""
+    def prepare_request(self, body):
+        """Validate the pinned judge's rubric prompt and bound its output."""
         if body.get("model") != self.model:
             raise ValueError("Only the configured benchmark judge is available")
         fields = {"model", "messages", "max_tokens", "temperature", "response_format"}
@@ -122,14 +258,17 @@ class Judge:
             or body.get("response_format", {"type": "json_object"}) != {"type": "json_object"}
         ):
             raise ValueError("Unexpected judge request from the pinned rubric")
-        reply = _post(self.url + "/chat/completions", key, {**body, "max_tokens": max_tokens})
+        return {**body, "max_tokens": max_tokens}
+
+    def complete(self, key, body):
+        reply = _post(self.url + "/chat/completions", key, self.prepare_request(body))
         if not isinstance(reply["choices"][0]["message"]["content"], str) or not reply["choices"][0]["message"]["content"]:
             raise ValueError("Outside judge returned no text")
         return reply
 
 
 @contextmanager
-def open_relay(bind, host, judge, judge_key, search_provider, search_key):
+def open_relay(bind, host, judge, judge_key, search_router, arm, task_id):
     """Serve one task with separate, bounded judge and search routes."""
     if not re.fullmatch(r"[a-zA-Z0-9.-]+", host):
         raise ValueError("WildClaw relay host must be a Docker-reachable DNS name or IPv4 address")
@@ -167,12 +306,13 @@ def open_relay(bind, host, judge, judge_key, search_provider, search_key):
                 self._respond(400, {"error": "Invalid relay request"})
                 return
             if remaining[self.path] == 0:
+                upstream_failures.append(self.path)
                 self._respond(429, {"error": "Per-task relay request budget exhausted"})
                 return
             remaining[self.path] -= 1
             try:
                 response = (
-                    search(search_provider, search_key, query)
+                    search_router.search(arm, query, task_id)
                     if self.path == "/search"
                     else judge.complete(judge_key, body)
                 )

@@ -23,5 +23,20 @@ def test_missing_results_are_not_counted_as_regressions_or_cost():
         supplemental_report(manifest, [*rows, rows[0]])
 
 
+def test_paired_scores_require_matching_provider_configuration():
+    manifest = {"suites": {"fixture": {"task_ids": ["x"], "harness_revision": "fixed"}}}
+    row = {
+        "suite": "fixture", "task_id": "x", "score": 1, "harness_revision": "fixed",
+        "judge": {"provider": "baseten", "model": "judge"},
+        "search_policy": {"providers": ["tavily", "firecrawl"]},
+    }
+    base, trained = ({**row, "arm": arm} for arm in ("base", "trained"))
+    assert supplemental_report(manifest, [base, trained], resamples=10)["fixture"]["paired_tasks"] == 1
+    with pytest.raises(ValueError, match="different judge"):
+        supplemental_report(manifest, [base, {**trained, "judge": {"provider": "nebius", "model": "judge"}}])
+    with pytest.raises(ValueError, match="different search_policy"):
+        supplemental_report(manifest, [base, {**trained, "search_policy": {"providers": ["firecrawl"]}}])
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

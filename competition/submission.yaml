@@ -162,6 +162,7 @@ artifacts:
   - "competition/swarm_data_mixed_training_references.json"
   - "competition/swarm_data_mixed_development_references.json"
   - "competition/swarm_synthetic_provenance.json"
+  - "competition/swarm_provider_models.json"
   - "competition/swarm_initial_training.json"
   - "competition/swarm_eval_subsets.json"
   - "competition/swarm_eval_gaia_fixtures.json"

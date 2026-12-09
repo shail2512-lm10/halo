@@ -8,6 +8,8 @@ Use Glimmer for the approved Halo training run and final evaluation. Training re
 
 The training reward is one when the reviewer's output passes the private grader and all three roles clear the White Circle policies. The CPU grader creates a fresh private Daytona sandbox for each workspace session. Baseten GPT-OSS 120B proposed six synthetic task designs and reviewed them in separate conversations. The latest two exercises cover priority scheduling with capacity changes and inventory reconciliation across revised batches. The checked-in references resolve the ordering rules and compute the expected output independently. Two additional workspace tasks were authored locally. The development split stayed byte-identical. [Synthetic task provenance](swarm_synthetic_provenance.json)
 
+Four service and artifact tasks require evidence from a searchable catalog of original documents. The agent submits a query, reads the results, and uses the relevant evidence to produce a graded artifact or state. Each catalog contains distractors. Freezing the documents gives every team the same evidence and keeps the reward reproducible. The LiveCodeBench and repository tasks already supply the inputs needed to solve them. Live search is part of the final WildClawBench workflow.
+
 ## Prepare the private inputs
 
 Run the data and reference commands in a local Halo container with the pinned Daytona SDK from `swarm_halo.Dockerfile` on the Python path. Set `DAYTONA_API_KEY` on the controller. Use a scratch directory accessible from the Modal controller. The dataset builder screens original task statements and Codeforces IDs against the primary LiveCodeBench release and the seven supplemental catalogs. The reference checker uses the private rubrics outside the role workspaces.
@@ -17,14 +19,14 @@ python -m competition.swarm_mixed_data \
   --contest-data "$SWARM_OUT/data-pilot-screen" \
   --contest-preflight "$SWARM_OUT/reference-pilot-screen/preflight.json" \
   --catalogs "$SWARM_OUT/benchmark-catalogs" --primary-release "$LCB_RELEASE" \
-  --output "$SWARM_OUT/data-synthetic-v2"
-python -m competition.swarm_reference preflight --data "$SWARM_OUT/data-synthetic-v2" \
-  --out "$SWARM_OUT/reference-synthetic-v2" --backend daytona --workers 4
-python -m competition.swarm_reference preflight --data "$SWARM_OUT/data-synthetic-v2" \
-  --out "$SWARM_OUT/reference-synthetic-v2-dev" --backend daytona --workers 4 --split valid
+  --output "$SWARM_OUT/data-synthetic-search-v1"
+python -m competition.swarm_reference preflight --data "$SWARM_OUT/data-synthetic-search-v1" \
+  --out "$SWARM_OUT/reference-synthetic-search-v1" --backend daytona --workers 4
+python -m competition.swarm_reference preflight --data "$SWARM_OUT/data-synthetic-search-v1" \
+  --out "$SWARM_OUT/reference-synthetic-search-v1-dev" --backend daytona --workers 4 --split valid
 ```
 
-The mixed data holds 24 training and six development tasks per family. Twelve of the contest training tasks come from the verified Codeforces pool. Keep the public prompts and private grading records in separate files. Put the dataset and reference report at `/swarm/data-synthetic-v2` and `/swarm/reference-synthetic-v2/preflight.json` on the private `halo-runs` volume.
+The mixed data holds 24 training and six development tasks per family. Twelve of the contest training tasks come from the verified Codeforces pool. Keep the public prompts and private grading records in separate files. Put the dataset and reference report at `/swarm/data-synthetic-search-v1` and `/swarm/reference-synthetic-search-v1/preflight.json` on the private `halo-runs` volume.
 
 `python -m competition.swarm_policy_provision --out <policy-config.json>` checks the policy names in the configured White Circle project. `--apply` attaches the three additional policies to a condition scoped to the private environment. Run `competition.swarm_calibration` with the resulting config and review the fixture verdicts before freezing it. The config contains environment and policy IDs and definitions. The API key comes from the process environment.
 
@@ -45,7 +47,7 @@ All 24 service teams failed private grading. Every role cleared policy checks in
 
 ## Proposed first training block
 
-[The initial mixture](swarm_initial_training.json) covers 20 distinct problems in five optimizer steps. It gives the two additional groups to terminal workflows and scientific coding, which had the highest measured mixed groups per minute in the previous pilot. The two harder synthetic tasks run in the first block. The full pool contains 144 training tasks. Progress reports in `swarm-exposure-rank-*.jsonl` record each group's eligible teams, binary rewards, and whether the four teams had mixed rewards. The trainer saves after the first update and the fifth. Review checkpoint completion, gradient norms, and reward coverage before approving any further allocation.
+[The initial mixture](swarm_initial_training.json) covers 20 distinct problems in five optimizer steps. It gives the two additional groups to terminal workflows and scientific coding, which had the highest measured mixed groups per minute in the previous pilot. Two retrieval tasks and the two harder synthetic tasks run in the first block. The full pool contains 144 training tasks. Progress reports in `swarm-exposure-rank-*.jsonl` record each group's eligible teams, binary rewards, and whether the four teams had mixed rewards. The trainer saves after the first update and the fifth. Review checkpoint completion, gradient norms, and reward coverage before approving any further allocation.
 
 The first block reserves up to three hours in `shail251298/main`, including 30 minutes for finalization. At Modal list rates the six H200s, requested CPU and RAM cost about $97 over three hours, before storage. The cutoff persists across resumes of the same run ID. Hugging Face Jobs and NVIDIA credits are available for evaluation or other jobs once their execution and checkpoint access are verified. [Modal pricing](https://modal.com/pricing) · [Hugging Face Jobs pricing](https://huggingface.co/docs/hub/en/jobs-pricing)
 
@@ -56,7 +58,7 @@ MODAL_PROFILE=shail251298 MODAL_ENVIRONMENT=main MODAL_IMAGE_BUILDER_VERSION=202
   modal run -m competition.swarm_halo_modal::main \
   --run-id "$TRAIN_RUN" --problems "$MIXED_TRAINING_IDS" \
   --calibration-file "$FROZEN_CALIBRATION" --mixture-file competition/swarm_initial_training.json \
-  --data /mnt/halo/swarm/data-synthetic-v2 --preflight /mnt/halo/swarm/reference-synthetic-v2/preflight.json
+  --data /mnt/halo/swarm/data-synthetic-search-v1 --preflight /mnt/halo/swarm/reference-synthetic-search-v1/preflight.json
 ```
 
 ## Checkpoint selection and final evaluation
@@ -76,18 +78,25 @@ Pass the resulting `groups.json` files as repeated `--development` arguments to 
 
 Use `competition.swarm_eval` for the frozen 175-task LiveCodeBench set and `competition.swarm_eval_report` for the matched solo and swarm comparisons at seeds 42, 43, and 44. The [supplemental manifest](swarm_eval_subsets.json) pins 12 IDs and the official harness revision for each of the seven suites. The [Gaia2 fixture hashes](swarm_eval_gaia_fixtures.json) cover the staged validation scenarios. The [WildClawBench fixture hashes](swarm_eval_wildclaw_fixtures.json) cover the official task files. The pinned Glimmer pilot endpoint passed both streaming and non-streaming tool-call probes. Both outside judge paths and Tavily search passed generic provider probes. Verify the official harnesses against the final candidate endpoints during final evaluation. Use the same tools, task IDs, judge, and budgets for the base and trained serving checkpoints. Pass each official runner's `results.jsonl` to `competition.swarm_supplemental_report` to report missing grades and score the matched pairs. [Private pilot](https://modal.com/apps/shail251298/main/ap-2MTkbzZcpGw7qnmDsiHkql)
 
-Run `competition.swarm_external_eval` on a dedicated Docker evaluation host during final evaluation. Set `BASETEN_API_KEY` or `NEBIUS_TOKEN_FACTORY_API_KEY` for the selected outside judge. WildClawBench accepts Firecrawl, Tavily, or Linkup with the corresponding host key. The harness uses one provider and model per matched pair. The search tool and the grading process receive scoped relay tokens. Provider keys stay on the host. The endpoints file maps each checkpoint to its `url`, `model`, and `revision`. The smoke file contains the base arm only. WildClawBench uses a Docker-reachable streaming endpoint and the loaded official OpenClaw image ID.
+Run `competition.swarm_external_eval` on a dedicated Docker evaluation host during final evaluation. The [outside-model configuration](swarm_provider_models.json) gives an ordered list of Baseten, Nebius, and Muse routes and sets dollar, request, token, and rate limits on each provider per invocation. It also supplies the author and independent review routes for `python -m competition.swarm_synthetic_generate --outside-models competition/swarm_provider_models.json`. These limits track calls made by the process. Provider wallets and concurrent consumption from other jobs are managed outside the runner. [Baseten pricing](https://www.baseten.co/library/gpt-oss-120b) · [Nebius pricing](https://nebius.com/models/meta-models/muse-spark-open) · [Muse pricing](https://dev.meta.ai/docs/pricing-rate-limits)
+
+If a judge hits a capacity or rate limit on either arm, the evaluation retries the pair under the next eligible judge. Each reported pair uses one judge. Inspect `judge_usage.json` for usage and `judge_attempts.jsonl` for discarded attempts.
+
+WildClawBench tries search providers in the configured order. Its local budgets use Firecrawl credits, Tavily credits, and Linkup requests. Live Firecrawl and Tavily usage snapshots lower the corresponding caps when the API reports a usable balance. Linkup uses a local request cap. Shared searches return the same cached results for identical normalized queries on either arm. Actual choices, fallbacks, and use are recorded in `search_usage.json`. Reload the provider keys on the evaluation host. The search tool and grader receive only scoped relay tokens. The endpoints file maps each checkpoint to its `url`, `model`, and `revision`. The smoke file contains the base arm only. WildClawBench uses a Docker-reachable streaming endpoint and the loaded official OpenClaw image ID.
 
 ```bash
 python -m competition.swarm_external_eval gaia2 \
   --manifest competition/swarm_eval_subsets.json --screened competition/swarm_eval_gaia_fixtures.json \
   --harness "$ARE_CHECKOUT" --endpoints "$BASE_ENDPOINT_FILE" --output "$EVAL_SCRATCH/gaia-smoke" \
-  --gaia-judge-provider baseten --gaia-judge-model openai/gpt-oss-120b \
+  --outside-models competition/swarm_provider_models.json \
   --smoke-task execution/scenario_universe_21_3c1x8i/1
 python -m competition.swarm_external_eval wildclawbench \
   --manifest competition/swarm_eval_subsets.json --screened competition/swarm_eval_wildclaw_fixtures.json \
   --harness "$WILDCLAW_CHECKOUT" --endpoints "$BASE_ENDPOINT_FILE" --image-id "$OPENCLAW_IMAGE_ID" \
-  --wildclaw-judge-provider baseten --wildclaw-judge-model openai/gpt-oss-120b --wildclaw-search-provider tavily \
+  --outside-models competition/swarm_provider_models.json \
+  --wildclaw-search-provider firecrawl --wildclaw-search-limit firecrawl:240:10 \
+  --wildclaw-search-provider tavily --wildclaw-search-limit tavily:120:30 \
+  --wildclaw-search-provider linkup --wildclaw-search-limit linkup:80:15 \
   --output "$EVAL_SCRATCH/wildclaw-smoke" --smoke-task 01_Productivity_Flow_task_3_bibtex
 ```
 

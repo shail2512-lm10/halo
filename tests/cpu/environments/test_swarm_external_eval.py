@@ -2,11 +2,15 @@
 
 import hashlib
 import json
+from dataclasses import asdict
 from io import BytesIO
+from types import SimpleNamespace
+from urllib.request import Request, urlopen
 
 import pytest
 
 from competition import swarm_external_eval as external
+from competition import swarm_outside_models as outside
 
 
 def test_gaia_selection_requires_distinct_scenarios():
@@ -107,25 +111,51 @@ def test_wildclaw_stages_cache_symlinks_as_local_files(tmp_path):
 
 def test_gaia_judge_key_is_separate_from_candidate(monkeypatch):
     monkeypatch.setenv("BASETEN_API_KEY", "fixture-secret")
-    judge = external.require_gaia_judge("baseten", "openai/gpt-oss-120b", None)
-    assert judge == {
-        "provider": "baseten",
-        "model": "openai/gpt-oss-120b",
-        "url": "https://inference.baseten.co/v1",
-    }
-    assert external.gaia_judge_env(judge) == {
-        "OPENAI_API_KEY": "local-eval",
-        "HOSTED_VLLM_API_KEY": "fixture-secret",
-    }
+    route = outside.OutsideModel("baseten", "openai/gpt-oss-120b")
+    models = outside.OutsideModels((route,))
+
+    def post_chat(selected, key, body):
+        assert selected == route and key == "fixture-secret"
+        assert body["max_tokens"] == 4096
+        return {"choices": [{"message": {"content": "yes"}}]}
+
+    monkeypatch.setattr(outside, "post_chat", post_chat)
+    judge = outside.BoundJudge(models, route, lambda body: outside.prepare_gaia_request(route.model, body))
+    with outside.open_gaia_judge(judge) as (endpoint, token):
+        assert token != "fixture-secret"
+        request = Request(endpoint + "/chat/completions", headers={"Authorization": f"Bearer {token}"}, data=json.dumps({
+            "model": route.model, "messages": [{"role": "user", "content": "Grade the fixture"}],
+        }).encode())
+        with urlopen(request, timeout=4) as response:
+            assert json.load(response)["choices"][0]["message"]["content"] == "yes"
 
 
-def test_gaia_judge_can_use_nebius_muse_and_rejects_other_hosts(monkeypatch):
-    monkeypatch.setenv("NEBIUS_TOKEN_FACTORY_API_KEY", "fixture-secret")
-    judge = external.require_gaia_judge("nebius", "meta-models/muse-spark-open", None)
-    assert judge["url"] == "https://api.tokenfactory.us-north1.nebius.com/v1"
-    assert external.gaia_judge_env(judge)["HOSTED_VLLM_API_KEY"] == "fixture-secret"
-    with pytest.raises(ValueError, match="Nebius|nebius"):
-        external.require_gaia_judge("nebius", judge["model"], "https://unrelated.example/v1")
+def test_benchmark_judge_fallback_restarts_both_arms(monkeypatch, tmp_path):
+    routes = (external.OutsideModel("baseten", "model-a"), external.OutsideModel("nebius", "model-b"))
+    monkeypatch.setenv("BASETEN_API_KEY", "base-key")
+    monkeypatch.setenv("NEBIUS_TOKEN_FACTORY_API_KEY", "backup-key")
+    monkeypatch.setattr(external, "verify_checkout", lambda *_: None)
+    monkeypatch.setattr(external, "stage_gaia", lambda *_: {"scenario": tmp_path / "fixture"})
+    monkeypatch.setattr(external, "verify_endpoint", lambda endpoint, **_: ("http://local", endpoint, "pin"))
+    monkeypatch.setattr(external, "probe_gaia", lambda *_: None)
+    calls = []
+
+    def pair(args, *, arms, judge, **kwargs):
+        calls.append((judge.route.provider, arms))
+        if judge.route == routes[0]:
+            raise external.CapacityError("simulated second-arm quota failure")
+        return [{"arm": arm, "score": 1, "error": None} for arm in arms]
+
+    monkeypatch.setattr(external, "run_judge_pair", pair)
+    output = tmp_path / "results"
+    args = SimpleNamespace(suite="gaia2", output=output, harness=tmp_path / "harness", smoke_task=None)
+    metadata = {"harness_revision": "pin", "judge_routes": [asdict(route) for route in routes]}
+    external.run_evaluation(args, ["scenario"], {}, {"base": "base", "trained": "trained"}, metadata)
+    assert calls == [("baseten", ("base", "trained")), ("nebius", ("base", "trained"))]
+    rows = list(map(json.loads, (output / "results.jsonl").read_text().splitlines()))
+    assert [row["arm"] for row in rows] == ["base", "trained"]
+    assert {row["judge"]["provider"] for row in rows} == {"nebius"}
+    assert "capacity_exhausted" in (output / "judge_attempts.jsonl").read_text()
 
 
 if __name__ == "__main__":

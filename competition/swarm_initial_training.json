@@ -37,9 +37,9 @@
     "authored:boiling-curve-crossing",
     "authored:market-stamp-change",
     "authored:order-fulfillment-state-machine",
-    "authored:inventory-sync-conflict-resolution",
+    "authored:warehouse-catalog-reconciliation",
     "authored:csv-filter-and-rank",
-    "authored:json-reconcile-payments",
+    "authored:exhibit-catalog-label-dispatch",
     "authored:state-simulation-chronicle",
     "authored:artifact-reconciliation-matrix"
   ],

@@ -47,6 +47,11 @@ def supplemental_report(manifest, rows, *, resamples=2000):
         }
         missing = {arm: [task for task in tasks if by_arm[arm][task].get("score") is None] for arm in ARMS}
         paired = [task for task in tasks if all(task not in missing[arm] for arm in ARMS)]
+        for task in paired:
+            base, trained = (by_arm[arm][task] for arm in ARMS)
+            for field in ("judge", "search_policy"):
+                if base.get(field) != trained.get(field):
+                    raise ValueError(f"{suite}/{task} arms used different {field}")
         scores = {arm: [by_arm[arm][task]["score"] for task in paired] for arm in ARMS}
         deltas = [after - before for before, after in zip(scores["base"], scores["trained"], strict=True)]
         rng = random.Random(42)

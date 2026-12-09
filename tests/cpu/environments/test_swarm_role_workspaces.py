@@ -42,6 +42,7 @@ def test_each_role_has_fresh_state_and_tool_permissions_are_enforced():
         first = workspaces.start(1, fixture, Sandbox)
         assert "refused" in await workspaces.call("write_file", {"path": "../output.txt", "content": "bad"}, fixture, first)
         assert "refused" in await workspaces.call("write_file", {"path": "source.txt", "content": "bad"}, fixture, first)
+        assert "refused" in await workspaces.call("search_catalog", {"query": "source"}, fixture, first)
         await workspaces.call("write_file", {"path": "output.txt", "content": "explorer result"}, fixture, first)
         workspaces.release(1)
         assert first.closed
@@ -76,6 +77,36 @@ def test_only_due_updates_apply_and_next_role_starts_at_zero():
         assert reviewer.read_file("status.txt") == "pending"
         assert await workspaces.call("advance_time", {"ticks": 2}, fixture, reviewer, episode=1) == "Simulated time: 2"
         assert reviewer.read_file("status.txt") == "sent"
+        workspaces.release(1)
+
+    asyncio.run(play())
+
+
+def test_frozen_search_returns_only_fixture_hits_and_has_no_filesystem_access():
+    workspaces = RoleWorkspaces()
+    fixture = {
+        "files": {"queue.json": "[]"},
+        "tools": ["search_catalog", "read_file", "write_file"],
+        "writable": ["report.txt"],
+        "search_documents": [
+            {"id": "d1", "title": "Pressing current", "text": "Use tray K."},
+            {"id": "d2", "title": "Pressing retired", "text": "Use tray L."},
+        ],
+    }
+
+    async def play():
+        session = workspaces.start(1, fixture, Sandbox)
+        result = await workspaces.call("search_catalog", {"query": "CURRENT pressing"}, fixture, session, episode=1)
+        assert "d1" in result and "Use tray K." in result
+        assert "d2" not in result and "Use tray L." not in result
+        assert "No matching" in await workspaces.call(
+            "search_catalog", {"query": "missing"}, fixture, session, episode=1
+        )
+        assert "refused" in await workspaces.call(
+            "search_catalog", {"query": "https://example.com"}, fixture, session, episode=1
+        )
+        assert "refused" in await workspaces.call("read_file", {"path": "d1"}, fixture, session, episode=1)
+        assert session.files == {"queue.json": "[]"}
         workspaces.release(1)
 
     asyncio.run(play())

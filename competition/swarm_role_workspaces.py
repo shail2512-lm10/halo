@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from competition.swarm_workspace_search import WorkspaceSearch
 from halo.environments.sandbox.results import SandboxAgentFault, SandboxInfraError
 from halo.environments.tasks.coding.verdicts import DEFAULT_FLOAT_TOLERANCE, compare_tokens
 from halo.environments.tools.definitions import NativeTool, NativeToolRegistry, ToolParameter
@@ -18,6 +19,7 @@ from halo.environments.tools.toolsets import (
 logger = logging.getLogger(__name__)
 _SESSION = ContextVar("swarm_role_workspace")
 _CLOCK = ContextVar("swarm_role_clock")
+_SEARCH = ContextVar("swarm_role_search")
 WORKSPACE_FAMILIES = {"repository", "terminal", "service", "artifact"}
 WORKSPACE_TURNS_PER_ROLE = 4
 
@@ -53,6 +55,16 @@ def _advance_time(ticks):
     return clock.advance(ticks, _SESSION.get())
 
 
+def _search_catalog(query):
+    catalog = _SEARCH.get()
+    if catalog is None:
+        raise SandboxAgentFault("this workspace has no search catalog")
+    try:
+        return catalog.search(query)
+    except ValueError as exc:
+        return f"Tool refused: {exc}"
+
+
 class RoleWorkspaces:
     def __init__(self):
         self.registry = NativeToolRegistry.combine(
@@ -64,6 +76,15 @@ class RoleWorkspaces:
             name="advance_time", description="Advance the synthetic service clock and apply its scheduled updates.",
             parameters=[ToolParameter(name="ticks", type="integer", description="Positive clock ticks to advance")],
             handler=_advance_time,
+        ))
+        self.registry.register(NativeTool(
+            name="search_catalog",
+            description=(
+                "Search original frozen fixture documents by title words. Returns up to three matching documents "
+                "with their text. Add a title word to narrow the search."
+            ),
+            parameters=[ToolParameter(name="query", type="string", description="Plain title words to match")],
+            handler=_search_catalog,
         ))
         self.sessions = {}
 
@@ -82,6 +103,7 @@ class RoleWorkspaces:
     def start(self, episode, fixture, build_sandbox):
         if episode not in self.sessions:
             clock = self._clock(fixture)
+            catalog = WorkspaceSearch(fixture["search_documents"]) if "search_catalog" in fixture["tools"] else None
             sandbox = build_sandbox()
             try:
                 if not sandbox.isolated:
@@ -92,12 +114,12 @@ class RoleWorkspaces:
             except BaseException:
                 sandbox.close()
                 raise
-            self.sessions[episode] = (session, sandbox, clock)
+            self.sessions[episode] = (session, sandbox, clock, catalog)
         return self.sessions[episode][0]
 
     def release(self, episode):
         if (owned := self.sessions.pop(episode, None)) is not None:
-            session, sandbox, _ = owned
+            session, sandbox, _, _ = owned
             try:
                 session.close()
             finally:
@@ -125,12 +147,15 @@ class RoleWorkspaces:
         except (TypeError, ValueError) as exc:
             return f"Tool refused: {exc}"
         binding = _SESSION.set(session)
-        clock_binding = _CLOCK.set(self.sessions[episode][2] if episode is not None else None)
+        _, _, clock, catalog = self.sessions[episode] if episode is not None else (None, None, None, None)
+        clock_binding = _CLOCK.set(clock)
+        search_binding = _SEARCH.set(catalog)
         try:
             return await tool.execute_async(**args)
         except SandboxAgentFault as exc:
             return f"Tool failed: {exc}"
         finally:
+            _SEARCH.reset(search_binding)
             _CLOCK.reset(clock_binding)
             _SESSION.reset(binding)
 

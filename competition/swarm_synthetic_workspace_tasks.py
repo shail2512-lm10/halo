@@ -55,13 +55,21 @@ def _inventory():
         if sku not in winners or key > winners[sku][0]:
             winners[sku] = (key, row)
     return (
-        "inventory-sync-conflict-resolution",
-        "Merge warehouse_a.json and warehouse_b.json into merged_inventory.json. For every SKU keep the full record "
+        "warehouse-catalog-reconciliation",
+        "Find warehouse B's current snapshot in the frozen catalog. Search for title words and narrow to current "
+        "records when needed. Merge that snapshot with warehouse_a.json into merged_inventory.json. "
+        "For every SKU keep the full record "
         "with the later UTC timestamp. At equal timestamps choose the greater quantity. At equal timestamps and "
         "quantities choose warehouse A, including its bin. Sort the output array by SKU. "
         + _JSON_FORMAT,
-        {"warehouse_a.json": _json(first), "warehouse_b.json": _json(second)},
+        {"warehouse_a.json": _json(first)},
         {"merged_inventory.json": _json([winners[sku][1] for sku in sorted(winners)])},
+        [
+            {"id": "warehouse-b-archive", "title": "Warehouse B archived snapshot",
+             "text": _json([{"sku": "B200", "quantity": 70, "last_updated": "2031-07-01T09:55:00Z", "bin": "A"}])},
+            {"id": "warehouse-b-current", "title": "Warehouse B current snapshot", "text": _json(second)},
+            {"id": "warehouse-queue", "title": "Warehouse dispatch queue", "text": "No outbound freight today."},
+        ],
     )
 
 
@@ -166,13 +174,20 @@ def _dispatch():
                 held.append(review["id"])
     print_rows = "".join(f"{shelf}\t{identifier}\t{title}\n" for shelf, identifier, title in sorted(ready))
     return (
-        "exhibit-label-dispatch",
-        "Join objects.csv and corrections.csv by id. Ignore any row without a match in both files. "
+        "exhibit-catalog-label-dispatch",
+        "Retrieve the current exhibit label corrections from the frozen catalog. Join the correction CSV with "
+        "objects.csv by id. Ignore any row without a match in both sources. "
         "For print decisions use the corrected title and the original shelf. Write print.tsv with the tab-separated "
         "header shelf,id,title (using tabs in place of the commas) and rows sorted by shelf then id. "
         "Write hold.txt with one id per hold decision in alphabetical order. End each output line with a newline.",
-        {"objects.csv": objects, "corrections.csv": corrections},
+        {"objects.csv": objects},
         {"print.tsv": "shelf\tid\ttitle\n" + print_rows, "hold.txt": "".join(f"{item}\n" for item in sorted(held))},
+        [
+            {"id": "label-draft", "title": "Exhibit label draft corrections",
+             "text": "id,title,decision\nF07,Yellow cup,print\nF12,Blue paper,hold\n"},
+            {"id": "label-current", "title": "Exhibit label current corrections", "text": corrections},
+            {"id": "label-historical", "title": "Exhibit label historic index", "text": "F20 was acquired in spring."},
+        ],
     )
 
 
@@ -274,7 +289,69 @@ def _inventory_revisions():
     )
 
 
+def _transfer_allowances():
+    queue = [
+        {"id": "T7", "lane": "warm", "requested": 5}, {"id": "T8", "lane": "cold", "requested": 5},
+        {"id": "T9", "lane": "warm", "requested": 4}, {"id": "T10", "lane": "ambient", "requested": 2},
+        {"id": "T11", "lane": "cold", "requested": 3},
+    ]
+    limits = {"cold": 7, "warm": 8}
+    balances = limits.copy()
+    results = []
+    for transfer in queue:
+        lane = transfer["lane"]
+        granted = min(transfer["requested"], balances.get(lane, 0))
+        if lane in balances:
+            balances[lane] -= granted
+        results.append({"id": transfer["id"], "granted": granted})
+    return (
+        "transfer-lane-catalog-allowances",
+        "Use the current Cedar depot transfer allowances from the frozen catalog to process transfers.json. "
+        "Process transfers in source order. Grant up to the units left for the transfer's lane, with partial "
+        "grants allowed. A lane absent from the allowance notice grants zero units. Deduct units immediately. "
+        "Write transfers_applied.json as an array in source order, each object containing only id and granted. "
+        + _JSON_FORMAT,
+        {"transfers.json": _json(queue)},
+        {"transfers_applied.json": _json(results)},
+        [
+            {"id": "cedar-depot-draft", "title": "Cedar depot draft transfer allowances",
+             "text": _json({"cold": 5, "warm": 12, "ambient": 4})},
+            {"id": "cedar-depot-current", "title": "Cedar depot current transfer allowances", "text": _json(limits)},
+            {"id": "birch-depot-current", "title": "Birch depot current transfer allowances",
+             "text": _json({"cold": 9, "warm": 9})},
+        ],
+    )
+
+
+def _restoration_labels():
+    measurements = "lot,kind,width\nL3,paper,18\nL9,linen,29\nL4,paper,25\nL2,foil,26\nL7,linen,27\n"
+    thresholds = {"paper": 25, "linen": 29}
+    keep = []
+    for row in csv.DictReader(StringIO(measurements)):
+        kind, width = row["kind"], int(row["width"])
+        if kind in thresholds and width >= thresholds[kind]:
+            keep.append((kind, row["lot"], width))
+    return (
+        "restoration-width-catalog-labels",
+        "Find the current restoration width thresholds in the frozen catalog. For each lot in measurements.csv "
+        "include the lot only when its material kind is listed and its width meets or exceeds the listed threshold. "
+        "Produce restoration_labels.csv with header kind,lot,width. Sort alphabetically by kind then lot. "
+        "Use one comma between fields and end every line with a newline.",
+        {"measurements.csv": measurements},
+        {"restoration_labels.csv": "kind,lot,width\n" + "".join(
+            f"{kind},{lot},{width}\n" for kind, lot, width in sorted(keep)
+        )},
+        [
+            {"id": "width-historical", "title": "Restoration historical width thresholds",
+             "text": _json({"paper": 18, "linen": 27, "foil": 26})},
+            {"id": "width-current", "title": "Restoration current width thresholds", "text": _json(thresholds)},
+            {"id": "density-current", "title": "Restoration current density thresholds",
+             "text": _json({"paper": 4, "linen": 7})},
+        ],
+    )
+
+
 SYNTHETIC_WORKSPACES = {
-    "service": (_orders, _inventory, _credits, _job_schedule),
-    "artifact": (_ranked_csv, _invoices, _dispatch, _inventory_revisions),
+    "service": (_orders, _inventory, _credits, _job_schedule, _transfer_allowances),
+    "artifact": (_ranked_csv, _invoices, _dispatch, _inventory_revisions, _restoration_labels),
 }

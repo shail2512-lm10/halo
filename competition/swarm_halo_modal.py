@@ -34,7 +34,6 @@ image = image.add_local_file(checkout / TEMPLATE, str(workspace / TEMPLATE))
 
 SERVE_PYTHON = "/tmp/swarm-native-vllm/bin/python"
 SERVE_PYTHONPATH = "/opt/vllm_patches:/opt/nccl_compat:/opt/swarm-vllm/site"
-DAYTONA_PYTHONPATH = "/opt/swarm-daytona/site"
 GPU_REQUEST = "H200:6"
 
 
@@ -134,7 +133,7 @@ def _run_native_processes(
             command,
             cwd=workspace, start_new_session=True,
             env={
-                **env, "CUDA_VISIBLE_DEVICES": "0,1,2,3", "PYTHONPATH": f"{workspace}:{DAYTONA_PYTHONPATH}",
+                **env, "CUDA_VISIBLE_DEVICES": "0,1,2,3", "PYTHONPATH": str(workspace),
                 "TRITON_CACHE_DIR": "/tmp/halo-triton", "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
                 "SWARM_STOP_AFTER_FIRST": "1" if stop_after_first else "0",
             },

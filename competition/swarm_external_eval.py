@@ -10,19 +10,29 @@ import shutil
 import subprocess
 import sys
 import time
-from contextlib import nullcontext
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from competition.swarm_outside_models import (
+    PROVIDER_ENDPOINTS,
+    BoundJudge,
+    CapacityError,
+    OutsideModel,
+    OutsideModels,
+    load_models,
+    open_gaia_judge,
+    prepare_gaia_request,
+)
 from competition.swarm_wildclaw import (
-    JUDGE_KEYS,
-    JUDGE_PROVIDERS,
-    JUDGE_URLS,
     SEARCH_PROVIDERS,
     Judge,
+    SearchAllocation,
+    SearchRouter,
     adapt_runner,
+    credit_snapshot,
     open_relay,
 )
 
@@ -166,24 +176,6 @@ def verify_endpoint(endpoint, streaming):
     return url, model, revision
 
 
-def require_gaia_judge(provider, model, url):
-    """Return the named judge and its approved HTTPS endpoint."""
-    if provider not in JUDGE_PROVIDERS:
-        raise ValueError("Choose baseten or nebius for the Gaia2 judge")
-    if not model:
-        raise ValueError("Supply the exact hosted model ID for the Gaia2 judge")
-    return asdict(Judge(provider, (url or JUDGE_URLS[provider]).rstrip("/"), model))
-
-
-def gaia_judge_env(judge):
-    credential = JUDGE_KEYS[judge["provider"]]
-    token = os.environ.get(credential)
-    if not token:
-        raise ValueError(f"Set {credential} for the Gaia2 judge on the evaluation host")
-    # ARE's local LiteLLM route accepts separate provider prefixes for candidate and judge.
-    return {"OPENAI_API_KEY": "local-eval", "HOSTED_VLLM_API_KEY": token}
-
-
 def probe_gaia(endpoint):
     url, model, _ = verify_endpoint(endpoint, streaming=False)
     opener = build_opener(_NoRedirect())
@@ -320,6 +312,53 @@ def validate_score(suite, task_id, output, *, smoke=False):
     return score
 
 
+def run_judge_pair(args, *, fixture, task_id, harness, stage, serving, arms, workdir, env, judge, search_router):
+    rows = []
+    for arm in arms:
+        url, model = serving[arm]
+        task_output = workdir / arm
+        task_output.mkdir(parents=True)
+        started = time.monotonic()
+        score, error = None, None
+        try:
+            with (task_output / "harness.log").open("wb") as log:
+                if args.suite == "gaia2":
+                    with open_gaia_judge(judge) as (judge_url, relay_token):
+                        cmd = [
+                            "uv", "run", "--locked", "--project", str(harness), "are-benchmark", "run",
+                            "--dataset", str(fixture), "--hf-config", ".", "--provider", "local", "--endpoint", url,
+                            "--model", f"openai/{model}", "--agent", "default", "--judge_provider", "local",
+                            "--judge_model", f"hosted_vllm/{judge.model}", "--judge_endpoint", judge_url,
+                            "--num_runs", "1", "--max_concurrent_scenarios", "1", "--scenario_timeout", str(GAIA_TIMEOUT),
+                            "--output_dir", str(task_output),
+                        ]
+                        subprocess.run(cmd, cwd=harness, env={**env, "OPENAI_API_KEY": "local-eval",
+                                                             "HOSTED_VLLM_API_KEY": relay_token}, stdout=log,
+                                       stderr=subprocess.STDOUT, check=True)
+                else:
+                    cmd = [
+                        sys.executable, str(harness / "eval" / "run_batch.py"), "--agent-backend", "openclaw",
+                        "--task", str(fixture), "--models-config", str(stage / f"{arm}-openclaw.json"),
+                        "--model", f"halo-eval/{model}", "--parallel", "1", "--thinking", "high",
+                    ]
+                    with open_relay(args.wildclaw_relay_bind, args.wildclaw_relay_host, judge, None,
+                                    search_router, arm, task_id) as relay:
+                        subprocess.run(cmd, cwd=harness, env={**env, **relay, "OUTPUT_SUBDIR": str(task_output)},
+                                       stdout=log, stderr=subprocess.STDOUT, check=True)
+            score = validate_score(args.suite, task_id, task_output, smoke=bool(args.smoke_task))
+        except (subprocess.CalledProcessError, ValueError, KeyError, OSError) as exc:
+            if judge.capacity_error is not None:
+                raise judge.capacity_error from None
+            if args.smoke_task:
+                raise
+            error = type(exc).__name__
+            logger.warning("Missing %s %s %s score (%s). See %s", args.suite, arm, task_id, error, task_output)
+        if judge.capacity_error is not None:
+            raise judge.capacity_error
+        rows.append({"arm": arm, "score": score, "error": error, "latency_seconds": time.monotonic() - started})
+    return rows
+
+
 def run_evaluation(args, task_ids, screened, endpoints, metadata):
     suite = args.suite
     harness = args.harness.resolve()
@@ -327,22 +366,23 @@ def run_evaluation(args, task_ids, screened, endpoints, metadata):
     scratch = args.output.resolve()
     if scratch.is_relative_to(Path(__file__).resolve().parents[1]) or scratch.is_relative_to(harness):
         raise ValueError("Use evaluation scratch outside the source and harness checkouts")
+    routes = tuple(OutsideModel(**record) for record in metadata["judge_routes"])
+    models = OutsideModels(routes)
+    if not list(models.available(routes)):
+        raise ValueError("Load at least one configured outside judge credential")
     scratch.mkdir(mode=0o700)
     env = evaluation_env()
-    output = scratch / "fixtures"
-    output.mkdir()
+    stage = scratch / "fixtures"
+    stage.mkdir()
+    search_router = None
     if suite == "gaia2":
-        judge = metadata["judge"]
-        env.update(gaia_judge_env(judge))
-        tasks = stage_gaia(task_ids, screened, output)
+        tasks = stage_gaia(task_ids, screened, stage)
     else:
-        judge = Judge(**metadata["judge"])
-        search_provider = metadata["search_provider"]
-        judge_key_name = JUDGE_KEYS[judge.provider]
-        search_key_name = f"{search_provider.upper()}_API_KEY"
-        for name in (judge_key_name, search_key_name):
-            if not os.environ.get(name):
-                raise ValueError(f"Set a scoped {name} for the WildClawBench evaluation host")
+        allocations = [SearchAllocation(**allocation) for allocation in metadata["search_policy"]["allocations"]]
+        names = {allocation.provider: f"{allocation.provider.upper()}_API_KEY" for allocation in allocations}
+        missing = [name for name in names.values() if not os.environ.get(name)]
+        if missing:
+            raise ValueError(f"Load configured search credentials: {', '.join(missing)}")
         image = subprocess.check_output(
             ["docker", "image", "inspect", "--format", "{{.Id}}", WILDCLAW_IMAGE], text=True,
         ).strip()
@@ -353,66 +393,74 @@ def run_evaluation(args, task_ids, screened, endpoints, metadata):
         tasks = stage_wildclaw(task_ids, screened, harness, runtime)
         adapt_runner(runtime)
         harness = runtime
+        keys = {provider: os.environ[name] for provider, name in names.items()}
+        search_router = SearchRouter(allocations, keys, snapshots={name: credit_snapshot(name, key) for name, key in keys.items()})
 
     (scratch / "run.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    results = scratch / "results.jsonl"
+    serving = {}
     for arm, endpoint in endpoints.items():
         url, model, _ = verify_endpoint(endpoint, streaming=suite == "wildclawbench")
+        serving[arm] = (url, model)
         if suite == "gaia2":
             probe_gaia(endpoint)
         else:
             probe_wildclaw(endpoint, image)
-            models_config = output / f"{arm}-openclaw.json"
-            models_config.write_text(json.dumps({
+            (stage / f"{arm}-openclaw.json").write_text(json.dumps({
                 "providers": {"halo-eval": {"baseUrl": url, "api": "openai-completions", "apiKey": "local-eval",
                                            "models": [{"id": model, "name": model, "input": ["text"], "contextWindow": GLIMMER_CONTEXT}]}},
             }))
 
-        for task_id, fixture in tasks.items():
-            task_output = scratch / arm / task_id
-            task_output.mkdir(parents=True)
-            if suite == "gaia2":
-                cmd = ["uv", "run", "--locked", "--project", str(harness), "are-benchmark", "run",
-                       "--dataset", str(fixture), "--hf-config", ".", "--provider", "local", "--endpoint", url,
-                       "--model", f"openai/{model}", "--agent", "default",
-                       "--judge_provider", "local", "--judge_model", f"hosted_vllm/{judge['model']}",
-                       "--judge_endpoint", judge["url"],
-                       "--num_runs", "1", "--max_concurrent_scenarios", "1", "--scenario_timeout", str(GAIA_TIMEOUT),
-                       "--output_dir", str(task_output)]
-            else:
-                env["OUTPUT_SUBDIR"] = str(task_output)
-                cmd = [sys.executable, str(harness / "eval" / "run_batch.py"), "--agent-backend", "openclaw",
-                       "--task", str(fixture), "--models-config", str(models_config), "--model", f"halo-eval/{model}",
-                       "--parallel", "1", "--thinking", "high"]
-            started = time.monotonic()
-            score, error = None, None
+    results = scratch / "results.jsonl"
+    attempts_path = scratch / "judge_attempts.jsonl"
+    arms = tuple(serving)
+    for index, (task_id, fixture) in enumerate(tasks.items()):
+        paired_arms = arms if index % 2 == 0 else arms[::-1]
+        rows = None
+        route_metadata = None
+        for attempt, route in enumerate(models.available(routes), start=1):
+            route_metadata = {"provider": route.provider, "model": route.model, "url": route.url}
+            prepare = (partial(prepare_gaia_request, route.model) if suite == "gaia2"
+                       else Judge(**route_metadata).prepare_request)
+            judge = BoundJudge(models, route, prepare)
             try:
-                relay = (
-                    open_relay(
-                        args.wildclaw_relay_bind, args.wildclaw_relay_host, judge, os.environ[judge_key_name],
-                        search_provider, os.environ[search_key_name],
-                    )
-                    if suite == "wildclawbench"
-                    else nullcontext({})
+                rows = run_judge_pair(
+                    args, fixture=fixture, task_id=task_id, harness=harness, stage=stage, serving=serving,
+                    arms=paired_arms, workdir=scratch / "attempts" / task_id / str(attempt), env=env,
+                    judge=judge, search_router=search_router,
                 )
-                with relay as relay_env, (task_output / "harness.log").open("wb") as log:
-                    subprocess.run(
-                        cmd, cwd=harness, env={**env, **relay_env}, stdout=log, stderr=subprocess.STDOUT, check=True,
+            except CapacityError:
+                record = {"task_id": task_id, "judge": route_metadata, "status": "capacity_exhausted"}
+                with attempts_path.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps(record) + "\n")
+                continue
+            finally:
+                (scratch / "judge_usage.json").write_text(json.dumps(models.snapshot(), indent=2, allow_nan=False) + "\n")
+                if search_router is not None:
+                    (scratch / "search_usage.json").write_text(
+                        json.dumps(search_router.provenance(), indent=2, allow_nan=False) + "\n",
                     )
-                score = validate_score(suite, task_id, task_output, smoke=bool(args.smoke_task))
-            except (subprocess.CalledProcessError, ValueError, KeyError, OSError) as exc:
-                if args.smoke_task:
-                    raise
-                error = type(exc).__name__
-                logger.warning("Missing %s %s %s score (%s). See %s", suite, arm, task_id, error, task_output)
-            else:
-                logger.info("Validated %s %s %s", suite, arm, task_id)
-            row = {
-                "suite": suite, "task_id": task_id, "arm": arm, "harness_revision": metadata["harness_revision"],
-                "score": score, "error": error, "latency_seconds": time.monotonic() - started,
-            }
-            with results.open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps(row, allow_nan=False) + "\n")
+            break
+        if rows is None:
+            if args.smoke_task:
+                raise CapacityError("No outside judge could complete the smoke task")
+            rows = [{"arm": arm, "score": None, "error": "judge_capacity_exhausted"} for arm in paired_arms]
+            route_metadata = None
+        with results.open("a", encoding="utf-8") as stream:
+            for row in rows:
+                record = {"suite": suite, "task_id": task_id, "harness_revision": metadata["harness_revision"],
+                          "judge": route_metadata, **row}
+                if search_router is not None:
+                    record["search_policy"] = metadata["search_policy"]
+                stream.write(json.dumps(record, allow_nan=False) + "\n")
+
+
+def parse_search_allocation(spec):
+    """Parse a named search credit/request budget and rate cap."""
+    try:
+        name, budget, rate = spec.split(":")
+        return SearchAllocation(name, int(budget), int(rate))
+    except ValueError:
+        raise argparse.ArgumentTypeError("Expected SEARCH_PROVIDER:BUDGET:REQUESTS_PER_MINUTE") from None
 
 
 def main():
@@ -427,14 +475,18 @@ def main():
     parser.add_argument("--endpoints", type=Path, required=True, help="Base and trained endpoints with url, model and revision")
     parser.add_argument("--harness", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="New directory on evaluation scratch space")
+    parser.add_argument("--outside-models", type=Path, help="Ordered benchmark_judge routes and per-provider limits")
     parser.add_argument("--image-id", help="Docker image ID loaded from the pinned official OpenClaw tarball")
-    parser.add_argument("--wildclaw-judge-provider", choices=JUDGE_PROVIDERS)
+    parser.add_argument("--wildclaw-judge-provider", choices=tuple(PROVIDER_ENDPOINTS))
     parser.add_argument("--wildclaw-judge-model")
     parser.add_argument("--wildclaw-judge-url", help="Optional HTTPS /v1 override for the chosen judge provider")
-    parser.add_argument("--wildclaw-search-provider", choices=SEARCH_PROVIDERS)
+    parser.add_argument("--wildclaw-search-provider", choices=SEARCH_PROVIDERS, action="append", default=[],
+                        help="Repeat in fallback order")
+    parser.add_argument("--wildclaw-search-limit", type=parse_search_allocation, action="append", default=[],
+                        help="PROVIDER:BUDGET:REQUESTS_PER_MINUTE, with Firecrawl/Tavily credits or Linkup requests")
     parser.add_argument("--wildclaw-relay-host", default="host.docker.internal", help="Hostname or IP seen in Docker")
     parser.add_argument("--wildclaw-relay-bind", default="127.0.0.1", help="Local interface for the task relay")
-    parser.add_argument("--gaia-judge-provider", choices=JUDGE_PROVIDERS)
+    parser.add_argument("--gaia-judge-provider", choices=tuple(PROVIDER_ENDPOINTS))
     parser.add_argument("--gaia-judge-model", help="Exact model ID served by the Gaia2 judge provider")
     parser.add_argument("--gaia-judge-url", help="Override the Gaia2 judge provider's default OpenAI /v1 URL")
     mode = parser.add_mutually_exclusive_group()
@@ -463,24 +515,34 @@ def main():
     if args.suite == "wildclawbench" and not re.fullmatch(r"sha256:[0-9a-f]{64}", args.image_id or ""):
         parser.error("WildClawBench requires the loaded OpenClaw Docker image ID")
     metadata = {"suite": args.suite, **frozen, "screened": screened, "endpoints": endpoints}
+    try:
+        if args.outside_models:
+            routes = load_models(args.outside_models, "benchmark_judge")
+        else:
+            which = "wildclaw" if args.suite == "wildclawbench" else "gaia"
+            routes = (OutsideModel(getattr(args, f"{which}_judge_provider"), getattr(args, f"{which}_judge_model"),
+                                   getattr(args, f"{which}_judge_url")),)
+    except (TypeError, ValueError, KeyError) as exc:
+        parser.error(str(exc))
+    metadata["judge_routes"] = [asdict(route) for route in routes]
     if args.suite == "wildclawbench":
-        if not (args.wildclaw_judge_provider and args.wildclaw_judge_model and args.wildclaw_search_provider):
-            parser.error("WildClawBench requires a judge provider and model and a search provider")
-        judge = Judge(
-            args.wildclaw_judge_provider,
-            (args.wildclaw_judge_url or JUDGE_URLS[args.wildclaw_judge_provider]).rstrip("/"),
-            args.wildclaw_judge_model,
-        )
+        allocations = {allocation.provider: allocation for allocation in args.wildclaw_search_limit}
+        if (
+            not args.wildclaw_search_provider
+            or len(allocations) != len(args.wildclaw_search_limit)
+            or len(set(args.wildclaw_search_provider)) != len(args.wildclaw_search_provider)
+            or allocations.keys() != set(args.wildclaw_search_provider)
+        ):
+            parser.error("Supply one WildClaw search budget and rate for every distinct provider")
         metadata.update({"image_id": args.image_id, "workspace_source": WILDCLAW_DATA,
-                         "judge": asdict(judge),
-                         "search_provider": args.wildclaw_search_provider, "search_tool": "halo-web-search",
+                         "search_policy": {
+                             "allocations": [asdict(allocations[name]) for name in args.wildclaw_search_provider],
+                             "tool": "halo-web-search",
+                             "cache": "shared-whitespace-normalized-query",
+                         },
                          "context_window": GLIMMER_CONTEXT})
     else:
-        try:
-            judge = require_gaia_judge(args.gaia_judge_provider, args.gaia_judge_model, args.gaia_judge_url)
-        except ValueError as exc:
-            parser.error(str(exc))
-        metadata.update({"split": "validation", "judge": judge, "scenario_timeout": GAIA_TIMEOUT})
+        metadata.update({"split": "validation", "scenario_timeout": GAIA_TIMEOUT})
     if args.smoke_task:
         if args.smoke_task not in task_ids:
             parser.error("A smoke task must be in the frozen reviewed subset")

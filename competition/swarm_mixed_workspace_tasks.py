@@ -328,9 +328,6 @@ def _terminal_records():
 
 # The service records describe local state transitions with no service or network credentials.
 _SERVICES = (
-    ("recycling-close-shift", "Close the active counter by adding today's count into total, setting today's "
-     "count to zero, and incrementing the shift number.",
-     {"shift": 17, "today": 28, "total": 221}, {"shift": 18, "today": 0, "total": 249}),
     ("confirm-tree-delivery", "Mark the delivered order elm-4 as received and roll its open quantity into "
      "received. Leave cedar-3 pending.",
      {"cedar-3": {"received": 0, "remaining": 8, "status": "pending"},
@@ -448,7 +445,7 @@ def _service_records():
             "colons, and a trailing newline."
         )
         yield _record(
-            "train" if index < 18 else "valid", "service", slug, statement,
+            "train" if index < 17 else "valid", "service", slug, statement,
             {filename: _json(before)}, {filename: _json(after)},
         )
     for index, (slug, service, target, first, before, after, second, future_before, future_after) in enumerate(
@@ -476,9 +473,6 @@ _ARTIFACTS = (
      "Create roles.txt with one line per role in order setup, check-in, backup. Use role= followed by the volunteer "
      "names, preserving notes order and joining shared names with /.",
      {"roles.txt": "setup=Ken\ncheck-in=Dora/Eric\nbackup=Lia\n"}),
-    ("bike-repair-inventory", {"returns.txt": "valve used 2; patch new 3; wrench new 1; pump damaged 1\n"},
-     "Produce inventory.csv with item,count and only new items, sorted alphabetically.",
-     {"inventory.csv": "item,count\npatch,3\nwrench,1\n"}),
     ("gallery-object-labels", {"objects.txt": "1978 Bowl / N. Chen\n1963 Veil / R. Chin\n"},
      "Create labels.txt. Sort by year and use Title (YEAR) — Artist, with a single space on each side of the em dash.",
      {"labels.txt": "Veil (1963) — R. Chin\nBowl (1978) — N. Chen\n"}),
@@ -578,7 +572,7 @@ _ARTIFACTS = (
 def _artifact_records():
     for index, (slug, source, task, output) in enumerate(_ARTIFACTS):
         yield _record(
-            "train" if index < 20 else "valid", "artifact", slug,
+            "train" if index < 19 else "valid", "artifact", slug,
             f"{task} End every output line with a newline.", source, output,
         )
 
@@ -591,4 +585,10 @@ def authored_workspaces() -> Iterator[dict]:
     yield from _artifact_records()
     for family, tasks in SYNTHETIC_WORKSPACES.items():
         for build in tasks:
-            yield _record("train", family, *build())
+            slug, statement, files, reference, *search = build()
+            record = _record("train", family, slug, statement, files, reference)
+            if search:
+                fixture = record["public"]["workspace"]
+                fixture["tools"].append("search_catalog")
+                fixture["search_documents"] = search[0]
+            yield record

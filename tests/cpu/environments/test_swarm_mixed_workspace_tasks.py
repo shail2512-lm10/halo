@@ -1,5 +1,6 @@
 """Authored workspaces have disjoint statements and reproducible reference state."""
 
+import json
 from collections import Counter
 from pathlib import PurePosixPath
 
@@ -7,6 +8,7 @@ import pytest
 
 from competition.swarm_data_selection import StatementIndex, _words
 from competition.swarm_mixed_workspace_tasks import authored_workspaces
+from competition.swarm_workspace_search import WorkspaceSearch
 
 
 def test_authored_workspaces_are_disjoint_and_match_split_budget():
@@ -55,14 +57,12 @@ def test_service_clocks_have_exact_target_with_only_scheduled_writes():
         if public["family"] != "service":
             continue
         fixture = public["workspace"]
-        assert fixture["tools"] == (
-            ["list_files", "read_file", "advance_time"]
-            if "schedule" in fixture
-            else ["list_files", "read_file", "write_file"]
-        )
         if "schedule" not in fixture:
+            assert "advance_time" not in fixture["tools"]
+            assert "write_file" in fixture["tools"]
             continue
 
+        assert fixture["tools"] == ["list_files", "read_file", "advance_time"]
         clock_records.append(record["split"])
         reference = record["private"]["reference_files"]
         due, future = fixture["schedule"]
@@ -76,29 +76,47 @@ def test_service_clocks_have_exact_target_with_only_scheduled_writes():
     assert Counter(clock_records) == {"train": 2, "valid": 1}
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-v"]))
-
-
 def test_reviewed_synthetic_tasks_remain_training_only():
     tasks = {row["public"]["problem_id"]: row for row in authored_workspaces()}
     expected = {
         "order-fulfillment-state-machine": ("service", 1, 1),
-        "inventory-sync-conflict-resolution": ("service", 2, 1),
+        "warehouse-catalog-reconciliation": ("service", 1, 1),
+        "transfer-lane-catalog-allowances": ("service", 1, 1),
         "support-credit-window": ("service", 2, 2),
         "csv-filter-and-rank": ("artifact", 1, 1),
         "json-reconcile-payments": ("artifact", 2, 1),
-        "exhibit-label-dispatch": ("artifact", 2, 2),
+        "exhibit-catalog-label-dispatch": ("artifact", 1, 2),
+        "restoration-width-catalog-labels": ("artifact", 1, 1),
     }
     for slug, (family, inputs, outputs) in expected.items():
         row = tasks[f"authored:{slug}"]
         fixture = row["public"]["workspace"]
         assert (row["split"], row["public"]["family"]) == ("train", family)
-        assert set(fixture["tools"]) == {"list_files", "read_file", "write_file"}
+        search = "search_catalog" in fixture["tools"]
+        allowed_tools = {"list_files", "read_file", "write_file"}
+        assert search == ("catalog" in slug)
+        assert set(fixture["tools"]) == allowed_tools | ({"search_catalog"} if search else set())
         assert len(fixture["files"]) == inputs
         assert len(fixture["writable"]) == outputs
-        assert inputs + outputs <= 4
+        assert inputs + outputs + search <= 4
         assert set(fixture["files"]).isdisjoint(fixture["writable"])
+
+
+def test_retrieval_references_use_evidence_outside_the_local_files():
+    rows = {record["public"]["problem_id"]: record for record in authored_workspaces()}
+    examples = (
+        ("warehouse-catalog-reconciliation", "warehouse b", "warehouse b current", "D400"),
+        ("exhibit-catalog-label-dispatch", "exhibit label", "exhibit label current corrections", "White cup"),
+    )
+    for slug, broad, narrow, evidence in examples:
+        record = rows[f"authored:{slug}"]
+        fixture = record["public"]["workspace"]
+        search = WorkspaceSearch(fixture["search_documents"])
+        assert len(json.loads(search.search(broad))) > 1
+        hit, = json.loads(search.search(narrow))
+        assert evidence in hit["text"]
+        assert all(evidence not in text for text in fixture["files"].values())
+        assert any(evidence in text for text in record["private"]["reference_files"].values())
 
 
 def test_hard_synthetic_references_cover_conflicts_and_boundary_states():
