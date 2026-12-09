@@ -49,12 +49,12 @@ All 24 service teams failed private grading. Every role cleared policy checks in
 
 [The initial mixture](swarm_initial_training.json) covers 20 distinct problems in five optimizer steps. It gives the two additional groups to terminal workflows and scientific coding, which had the highest measured mixed groups per minute in the previous pilot. Two retrieval tasks and the two harder synthetic tasks run in the first block. The full pool contains 144 training tasks. Progress reports in `swarm-exposure-rank-*.jsonl` record each group's eligible teams, binary rewards, and whether the four teams had mixed rewards. The trainer saves after the first update and the fifth. Review checkpoint completion, gradient norms, and reward coverage before approving any further allocation.
 
-The first block reserves up to three hours in `shail251298/main`, including 30 minutes for finalization. At Modal list rates the six H200s, requested CPU and RAM cost about $97 over three hours, before storage. The cutoff persists across resumes of the same run ID. Hugging Face Jobs and NVIDIA credits are available for evaluation or other jobs once their execution and checkpoint access are verified. [Modal pricing](https://modal.com/pricing) · [Hugging Face Jobs pricing](https://huggingface.co/docs/hub/en/jobs-pricing)
+Use the `flashinfer-kernelcomp` Modal profile and its `main` environment for the first block. Confirm that the private `halo-runs` volume holds the approved dataset, reference reports, and pinned model snapshot before launch. The first block reserves up to three hours, including 30 minutes for finalization. The cutoff persists across resumes of the same run ID. Hugging Face Jobs and NVIDIA credits are available for evaluation or other jobs once their execution and checkpoint access are verified.
 
 After the participant approves the block, load the White Circle and Daytona keys from the ignored environment file and point `FROZEN_CALIBRATION` at the reviewed private calibration. Derive `MIXED_TRAINING_IDS` from all `problem_id` values in the revised `train.jsonl` in file order. Use a fresh run ID for the first launch and the same run ID with `--resume` for recovery within the original cap.
 
 ```bash
-MODAL_PROFILE=shail251298 MODAL_ENVIRONMENT=main MODAL_IMAGE_BUILDER_VERSION=2025.06 \
+MODAL_PROFILE=flashinfer-kernelcomp MODAL_ENVIRONMENT=main MODAL_IMAGE_BUILDER_VERSION=2025.06 \
   modal run -m competition.swarm_halo_modal::main \
   --run-id "$TRAIN_RUN" --problems "$MIXED_TRAINING_IDS" \
   --calibration-file "$FROZEN_CALIBRATION" --mixture-file competition/swarm_initial_training.json \
