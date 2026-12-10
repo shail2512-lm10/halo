@@ -1,5 +1,7 @@
 import asyncio
 import json
+from collections import defaultdict
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +13,7 @@ from competition.swarm_training_batch import role_policy_loss
 from halo.environments.episodes.reasoning_effort import EpisodeEffort
 from halo.environments.rollout_config import RolloutConfig
 from halo.environments.rollouts.episode_loop import RolloutResult, TurnGeneration, play_episode
+from halo.optimizers.adamw_bf16 import AdamWBF16
 from halo.trainers.grpo.environmental.trainer import DistributedAsyncEnvironmentalGRPOTrainer
 
 
@@ -101,6 +104,42 @@ def test_missing_policy_verdict_drops_only_the_affected_four_team_group():
     invalidate_incomplete_groups(results, 4)
     assert [result.counts_toward_baseline for result in results] == [False] * 4 + [True] * 4
     assert all("missing policy verdict" in result.error for result in results[:4])
+
+
+def test_tied_native_round_preserves_adam_weights_moments_and_step(monkeypatch):
+    monkeypatch.delenv("SWARM_STOP_AFTER_FIRST", raising=False)
+    trainer = object.__new__(SwarmTeamTrainer)
+    trainer.async_config = SimpleNamespace(zero_gradient_round_limit=2)
+    trainer._metrics = {"train": defaultdict(list)}
+    trainer._tr_loss_before_step = torch.tensor(0.0)
+    trainer._tr_loss = torch.tensor(0.0)
+    parameter = torch.nn.Parameter(torch.ones(1, dtype=torch.bfloat16))
+    optimizer = AdamWBF16([{"params": [parameter], "param_names": ["parameter"]}], lr=0.1)
+    trainer.optimizer = optimizer
+    trainer._install_nonfinite_step_skip()
+
+    def step(number, advantages):
+        loss_mask = torch.ones(4, 1, dtype=torch.bool)
+        trainer._track_zero_gradient_round(advantages, None, loss_mask, [])
+        parameter.grad = advantages[:1].to(parameter.dtype)
+        trainer._device_skip = (number, torch.tensor(False))
+        trainer._verdict_norm = parameter.grad.float().norm()
+        optimizer.step()
+        trainer._settle_device_verdict()
+
+    mixed = torch.tensor([1.0, 1.0, -1.0, -1.0])
+    step(1, mixed)
+    previous = parameter.detach().clone()
+    previous_state = deepcopy(optimizer.state[parameter])
+    assert previous_state["step"] == 1
+
+    step(2, torch.zeros(4))
+    torch.testing.assert_close(parameter, previous, rtol=0, atol=0)
+    torch.testing.assert_close(optimizer.state[parameter], previous_state, rtol=0, atol=0)
+
+    step(3, mixed)
+    assert not torch.equal(parameter, previous)
+    assert optimizer.state[parameter]["step"] == 2
 
 
 if __name__ == "__main__":

@@ -32,6 +32,8 @@ def _seed(problem, team, turn):
 async def _play(env, session, server, row, team):
     problem = row["problem_id"]
     context = {"problem_id": problem}
+    if server.checkpoint != BASE:
+        context["reviewer_seed"] = _seed(problem, team, "reviewer")
     config = RolloutConfig(
         model_name=server.checkpoint, capture_token_ids=True, temperature=1.0, top_p=1.0, max_tokens=4096,
         max_episode_tokens=8192, request_timeout=240,
@@ -81,7 +83,10 @@ async def _play(env, session, server, row, team):
         return None, type(exc).__name__, None
 
 
-async def _collect_groups(env, session, servers, public, selected, out, manifest, minimum=None, parallel=1, max_new=None):
+async def _collect_groups(
+    env, session, servers, public, selected, out, manifest, minimum=None, parallel=1, max_new=None,
+    retry_incomplete=False,
+):
     out.mkdir(parents=True, exist_ok=True)
     settings, results_path = out / "run.json", out / "groups.json"
     manifest = {**manifest, "selection": selected}
@@ -89,25 +94,36 @@ async def _collect_groups(env, session, servers, public, selected, out, manifest
         raise ValueError("pilot inputs changed; choose a fresh output directory")
     _write(settings, manifest)
     results = _read(results_path) if results_path.exists() else []
-    completed = {row["problem_id"] for row in results}
+    indexed = {row["problem_id"]: row for row in results}
     order = {key: index for index, key in enumerate(selected)}
-    if len(completed) != len(results) or not completed <= order.keys():
+    if len(indexed) != len(results) or not indexed.keys() <= order.keys():
         raise ValueError("recorded pilot groups do not match the frozen selection")
+
     async def play_group(key):
         started = time.monotonic()
         row = public[key]
-        outcomes = await asyncio.gather(*[
-            _play(env, session, servers[team % len(servers)], row, team) for team in range(TEAMS_PER_GROUP)
+        previous = indexed.get(key)
+        outcomes = list(zip(previous["teams"], previous["causes"], previous["diagnostics"], strict=True)) if previous else [
+            (None, None, None) for _ in range(TEAMS_PER_GROUP)
+        ]
+        missing = [team for team, (score, _, _) in enumerate(outcomes) if score is None]
+        retried = await asyncio.gather(*[
+            _play(env, session, servers[team % len(servers)], row, team) for team in missing
         ])
+        for team, outcome in zip(missing, retried, strict=True):
+            outcomes[team] = outcome
         reward = [score for score, _, _ in outcomes]
         return {
             "problem_id": key, "family": row["family"], "teams": reward,
-            "causes": [cause for _, cause, _ in outcomes], "rollout_seconds": time.monotonic() - started,
+            "causes": [cause for _, cause, _ in outcomes],
+            "rollout_seconds": (previous["rollout_seconds"] if previous else 0) + time.monotonic() - started,
             "diagnostics": [details for _, _, details in outcomes], "parallel_group_limit": parallel,
         }
 
     mixed = sum(mixed_group(group["teams"]) for group in results)
-    pending = [key for key in selected if key not in completed][:max_new]
+    pending = [
+        key for key in selected if key not in indexed or (retry_incomplete and None in indexed[key]["teams"])
+    ][:max_new]
     for start in range(0, len(pending), parallel):
         if minimum is not None and mixed >= minimum:
             break
@@ -116,8 +132,8 @@ async def _collect_groups(env, session, servers, public, selected, out, manifest
             for finished in asyncio.as_completed(groups):
                 group = await finished
                 mixed += mixed_group(group["teams"])
-                results.append(group)
-                results.sort(key=lambda row: order[row["problem_id"]])
+                indexed[group["problem_id"]] = group
+                results = sorted(indexed.values(), key=lambda row: order[row["problem_id"]])
                 _write(results_path, results)
                 logger.info("Pilot %d/%d %s %s: %s", len(results), len(selected), group["family"], group["problem_id"],
                             group["teams"])
@@ -178,6 +194,9 @@ async def collect(args):
         "calibration_sha256": _digest(args.calibration), "prompt_cache_sha256": _digest(args.prompt_cache),
         "preflight_sha256": _digest(args.preflight), "endpoints": args.endpoint,
     }
+    if split == "valid":
+        manifest["rollout_seed_protocol"] = "problem-team-turn-and-reviewer-v1"
+        manifest["parallel_groups"] = args.parallel_groups
     if args.retest_family:
         manifest["prior_mixed"] = args.prior_mixed
     try:
@@ -185,6 +204,7 @@ async def collect(args):
             minimum = 2 - args.prior_mixed if args.retest_family else None
             results = await _collect_groups(
                 env, session, servers, public, selected, args.out, manifest, minimum, parallel=args.parallel_groups,
+                retry_incomplete=split == "valid",
             )
             if args.retest_deficits:
                 await _retest_deficits(env, session, servers, public, checked - set(selected), args.out, manifest, results)

@@ -76,6 +76,22 @@ def test_service_clocks_have_exact_target_with_only_scheduled_writes():
     assert Counter(clock_records) == {"train": 2, "valid": 1}
 
 
+def test_live_search_corpus_preserves_development_and_family_counts():
+    original = list(authored_workspaces())
+    live = list(authored_workspaces(live_search=True))
+    assert [row for row in live if row["split"] == "valid"] == [row for row in original if row["split"] == "valid"]
+    assert Counter((row["split"], row["public"]["family"]) for row in live) == Counter(
+        (row["split"], row["public"]["family"]) for row in original
+    )
+    searches = [row for row in live if "search_web" in row["public"]["workspace"]["tools"]]
+    assert {row["public"]["family"] for row in searches} == {"artifact", "service"}
+    for row in searches:
+        public = row["public"]
+        query, = public["workspace"]["web_search"]["queries"]
+        assert row["split"] == "train" and query in public["statement"]
+        assert row["private"]["reference_files"] == row["private"]["workspace"]["files"]
+
+
 def test_reviewed_synthetic_tasks_remain_training_only():
     tasks = {row["public"]["problem_id"]: row for row in authored_workspaces()}
     expected = {

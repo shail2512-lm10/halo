@@ -13,9 +13,11 @@ import time
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from competition.swarm_eval_gateway import is_private_gateway_address
 from competition.swarm_outside_models import (
     PROVIDER_ENDPOINTS,
     BoundJudge,
@@ -168,21 +170,48 @@ def verify_endpoint(endpoint, streaming):
         or parsed.username is not None
         or parsed.query or parsed.fragment or not parsed.path.endswith("/v1")
         or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9/._-]*", model)
-        or not re.fullmatch(r"[0-9a-f]{40,64}", revision)
+        or not (
+            re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", revision)
+            or (revision == model and re.fullmatch(r"swarm-[A-Za-z0-9_-]+", revision))
+        )
     ):
-        raise ValueError("Supply an OpenAI /v1 URL, model ID and full immutable checkpoint revision")
+        raise ValueError("Supply an OpenAI /v1 URL, model ID and immutable revision or matching swarm checkpoint alias")
     if streaming and parsed.hostname in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}:
         raise ValueError("OpenClaw needs a Docker-reachable streaming endpoint")
+    name = endpoint.get("token_env")
+    if name is not None and not re.fullmatch(r"SWARM_EVAL_GATEWAY_TOKEN(?:_[A-Z0-9_]+)?", name):
+        raise ValueError("Use a scoped SWARM_EVAL_GATEWAY_TOKEN environment variable")
+    if name and parsed.scheme == "http" and not is_private_gateway_address(parsed.hostname):
+        raise ValueError("Use HTTPS when sending an evaluation token outside the private Docker interface")
+    if streaming and name is None:
+        raise ValueError("OpenClaw needs a scoped authenticated streaming endpoint")
     return url, model, revision
 
 
+def require_endpoint_token(endpoint):
+    if (name := endpoint.get("token_env")) is None:
+        return "local-eval"
+    token = os.environ.get(name, "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", token):
+        raise ValueError(f"Set a scoped evaluation bearer token in {name}")
+    return token
+
+
+def verify_served_identity(response, model, revision):
+    rows = response.get("data", [])
+    if (
+        len(rows) != 1 or rows[0].get("id") != model
+        or rows[0].get("revision") != revision
+    ):
+        raise ValueError("The gateway must attest the exact requested model and revision")
+
+
 def probe_gaia(endpoint):
-    url, model, _ = verify_endpoint(endpoint, streaming=False)
+    url, model, revision = verify_endpoint(endpoint, streaming=False)
     opener = build_opener(_NoRedirect())
-    headers = {"Authorization": "Bearer local-eval", "Content-Type": "application/json"}
+    headers = {"Authorization": f"Bearer {require_endpoint_token(endpoint)}", "Content-Type": "application/json"}
     with opener.open(Request(url + "/models", headers=headers), timeout=30) as response:
-        if {item["id"] for item in json.load(response)["data"]} != {model}:
-            raise ValueError("Serve the specified Gaia2 checkpoint as the sole model")
+        verify_served_identity(json.load(response), model, revision)
     request = Request(url + "/chat/completions", json.dumps(build_probe(model, False)).encode(), headers)
     with opener.open(request, timeout=45) as response:
         reply = json.load(response)
@@ -190,17 +219,28 @@ def probe_gaia(endpoint):
         raise ValueError("Gaia2 endpoint failed the non-streaming generation probe")
 
 
-def probe_wildclaw(endpoint, image):
-    url, model, _ = verify_endpoint(endpoint, streaming=True)
-    request = json.dumps(build_probe(model, True))
+def _docker_gateway_request(image, token, url, payload=None):
+    # Pass the scoped token as a header over stdin inside Docker and keep it out of command arguments.
+    script = (
+        'printf "Authorization: Bearer %s\\n" "$SWARM_DOCKER_GATEWAY_TOKEN" | '
+        'curl --silent --show-error --fail --max-time 45 --include --header @- "$@"'
+    )
+    args = [url] if payload is None else ["-H", "Content-Type: application/json", "--data-binary", json.dumps(payload), url]
     proc = subprocess.run(
-        ["docker", "run", "--rm", "-i", "--entrypoint", "curl", image,
-         "--silent", "--show-error", "--fail", "--max-time", "45", "--include",
-         "-H", "Authorization: Bearer local-eval", "-H", "Content-Type: application/json",
-         "--data-binary", "@-", url + "/chat/completions"],
-        input=request.encode(), capture_output=True, check=True,
+        ["docker", "run", "--rm", "--pull=never", "-e", "SWARM_DOCKER_GATEWAY_TOKEN", "--entrypoint", "/bin/sh", image,
+         "-c", script, "gateway-probe", *args],
+        env={**evaluation_env(), "SWARM_DOCKER_GATEWAY_TOKEN": token}, capture_output=True, check=True, timeout=55,
     )
     headers, _, body = proc.stdout.partition(b"\r\n\r\n")
+    return headers, body
+
+
+def probe_wildclaw(endpoint, image):
+    url, model, revision = verify_endpoint(endpoint, streaming=True)
+    token = require_endpoint_token(endpoint)
+    _, models = _docker_gateway_request(image, token, url + "/models")
+    verify_served_identity(json.loads(models), model, revision)
+    headers, body = _docker_gateway_request(image, token, url + "/chat/completions", build_probe(model, True))
     if b"content-type: text/event-stream" not in headers.lower():
         raise ValueError("OpenClaw endpoint must return a text/event-stream response")
     verify_tool_stream(body.splitlines(), model)
@@ -211,7 +251,7 @@ def stage_gaia(task_ids, screened, root):
     from pyarrow import parquet  # noqa: PLC0415 - required only by the separate Gaia2 environment
 
     tasks = {}
-    for category in {require_gaia_id(task)[0] for task in task_ids}:
+    for category in dict.fromkeys(require_gaia_id(task)[0] for task in task_ids):
         snapshot = hf_hub_download(
             GAIA2[0], f"{category}/validation-00000-of-00001.parquet",
             repo_type="dataset", revision=GAIA2[1], token=False, local_files_only=True,
@@ -230,7 +270,7 @@ def stage_gaia(task_ids, screened, root):
             directory.mkdir()
             (directory / f"{scenario}.json").write_bytes(content)
             tasks[task] = directory
-    return tasks
+    return {task: tasks[task] for task in task_ids}
 
 
 def stage_wildclaw(task_ids, screened, harness, runtime):
@@ -312,10 +352,10 @@ def validate_score(suite, task_id, output, *, smoke=False):
     return score
 
 
-def run_judge_pair(args, *, fixture, task_id, harness, stage, serving, arms, workdir, env, judge, search_router):
+def run_judge_pair(args, *, fixture, task_id, harness, serving, arms, workdir, env, judge, search_router):
     rows = []
     for arm in arms:
-        url, model = serving[arm]
+        url, model, token = serving[arm]
         task_output = workdir / arm
         task_output.mkdir(parents=True)
         started = time.monotonic()
@@ -332,19 +372,29 @@ def run_judge_pair(args, *, fixture, task_id, harness, stage, serving, arms, wor
                             "--num_runs", "1", "--max_concurrent_scenarios", "1", "--scenario_timeout", str(GAIA_TIMEOUT),
                             "--output_dir", str(task_output),
                         ]
-                        subprocess.run(cmd, cwd=harness, env={**env, "OPENAI_API_KEY": "local-eval",
+                        subprocess.run(cmd, cwd=harness, env={**env, "OPENAI_API_KEY": token,
                                                              "HOSTED_VLLM_API_KEY": relay_token}, stdout=log,
                                        stderr=subprocess.STDOUT, check=True)
                 else:
-                    cmd = [
-                        sys.executable, str(harness / "eval" / "run_batch.py"), "--agent-backend", "openclaw",
-                        "--task", str(fixture), "--models-config", str(stage / f"{arm}-openclaw.json"),
-                        "--model", f"halo-eval/{model}", "--parallel", "1", "--thinking", "high",
-                    ]
-                    with open_relay(args.wildclaw_relay_bind, args.wildclaw_relay_host, judge, None,
-                                    search_router, arm, task_id) as relay:
-                        subprocess.run(cmd, cwd=harness, env={**env, **relay, "OUTPUT_SUBDIR": str(task_output)},
-                                       stdout=log, stderr=subprocess.STDOUT, check=True)
+                    with TemporaryDirectory() as directory:
+                        models = Path(directory) / "openclaw.json"
+                        models.write_text(json.dumps({
+                            "providers": {"halo-eval": {
+                                "baseUrl": url, "api": "openai-completions", "apiKey": "${MY_PROXY_API_KEY}",
+                                "models": [{"id": model, "name": model, "input": ["text"],
+                                            "contextWindow": GLIMMER_CONTEXT}],
+                            }},
+                        }))
+                        cmd = [
+                            sys.executable, str(harness / "eval" / "run_batch.py"), "--agent-backend", "openclaw",
+                            "--task", str(fixture), "--models-config", str(models),
+                            "--model", f"halo-eval/{model}", "--parallel", "1", "--thinking", "high",
+                        ]
+                        with open_relay(args.wildclaw_relay_bind, args.wildclaw_relay_host, judge, None,
+                                        search_router, arm, task_id) as relay:
+                            subprocess.run(cmd, cwd=harness, env={**env, **relay, "MY_PROXY_API_KEY": token,
+                                                                 "OUTPUT_SUBDIR": str(task_output)},
+                                           stdout=log, stderr=subprocess.STDOUT, check=True)
             score = validate_score(args.suite, task_id, task_output, smoke=bool(args.smoke_task))
         except (subprocess.CalledProcessError, ValueError, KeyError, OSError) as exc:
             if judge.capacity_error is not None:
@@ -400,15 +450,11 @@ def run_evaluation(args, task_ids, screened, endpoints, metadata):
     serving = {}
     for arm, endpoint in endpoints.items():
         url, model, _ = verify_endpoint(endpoint, streaming=suite == "wildclawbench")
-        serving[arm] = (url, model)
+        serving[arm] = (url, model, require_endpoint_token(endpoint))
         if suite == "gaia2":
             probe_gaia(endpoint)
         else:
             probe_wildclaw(endpoint, image)
-            (stage / f"{arm}-openclaw.json").write_text(json.dumps({
-                "providers": {"halo-eval": {"baseUrl": url, "api": "openai-completions", "apiKey": "local-eval",
-                                           "models": [{"id": model, "name": model, "input": ["text"], "contextWindow": GLIMMER_CONTEXT}]}},
-            }))
 
     results = scratch / "results.jsonl"
     attempts_path = scratch / "judge_attempts.jsonl"
@@ -424,7 +470,7 @@ def run_evaluation(args, task_ids, screened, endpoints, metadata):
             judge = BoundJudge(models, route, prepare)
             try:
                 rows = run_judge_pair(
-                    args, fixture=fixture, task_id=task_id, harness=harness, stage=stage, serving=serving,
+                    args, fixture=fixture, task_id=task_id, harness=harness, serving=serving,
                     arms=paired_arms, workdir=scratch / "attempts" / task_id / str(attempt), env=env,
                     judge=judge, search_router=search_router,
                 )
@@ -448,7 +494,8 @@ def run_evaluation(args, task_ids, screened, endpoints, metadata):
         with results.open("a", encoding="utf-8") as stream:
             for row in rows:
                 record = {"suite": suite, "task_id": task_id, "harness_revision": metadata["harness_revision"],
-                          "judge": route_metadata, **row}
+                          "judge": route_metadata, "model": endpoints[row["arm"]]["model"],
+                          "model_revision": endpoints[row["arm"]]["revision"], **row}
                 if search_router is not None:
                     record["search_policy"] = metadata["search_policy"]
                 stream.write(json.dumps(record, allow_nan=False) + "\n")
@@ -472,7 +519,8 @@ def main():
     parser.add_argument("suite", choices=("gaia2", "wildclawbench"))
     parser.add_argument("--manifest", type=Path, required=True, help="Frozen subset produced by swarm_eval_subset")
     parser.add_argument("--screened", type=Path, required=True, help="Reviewed fixture digests and modalities keyed by task")
-    parser.add_argument("--endpoints", type=Path, required=True, help="Base and trained endpoints with url, model and revision")
+    parser.add_argument("--endpoints", type=Path, required=True,
+                        help="Base and trained endpoints with url, model, revision and optional token_env")
     parser.add_argument("--harness", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="New directory on evaluation scratch space")
     parser.add_argument("--outside-models", type=Path, help="Ordered benchmark_judge routes and per-provider limits")
@@ -503,8 +551,9 @@ def main():
         parser.error("Supply endpoint settings for " + " and ".join(arms))
     endpoints = {arm: supplied[arm] for arm in arms}
     for endpoint in endpoints.values():
-        if endpoint.keys() != {"url", "model", "revision"}:
-            parser.error("Endpoints require exactly url, model and revision fields")
+        required = {"url", "model", "revision"}
+        if not required <= endpoint.keys() <= required | {"token_env"}:
+            parser.error("Endpoints require url, model and revision and allow a scoped token_env")
         verify_endpoint(endpoint, streaming=args.suite == "wildclawbench")
     if (endpoints["base"]["model"], endpoints["base"]["revision"]) != (BASE_MODEL, BASE_REVISION):
         parser.error("The base must use the pinned Muse Glimmer model")

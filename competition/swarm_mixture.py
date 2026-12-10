@@ -218,9 +218,12 @@ def main():
             step = int(metadata["checkpoint"].rsplit("-step-", 1)[-1])
             if step in checkpoints:
                 parser.error(f"duplicate development checkpoint step {step}")
+            if metadata.get("rollout_seed_protocol") != "problem-team-turn-and-reviewer-v1":
+                parser.error(f"{path} lacks the pinned development rollout seed protocol")
             inputs = {
                 key: metadata[key]
-                for key in ("selection", "data_sha256", "calibration_sha256", "preflight_sha256", "prompt_cache_sha256")
+                for key in ("selection", "data_sha256", "calibration_sha256", "preflight_sha256", "prompt_cache_sha256",
+                            "rollout_seed_protocol", "parallel_groups")
             }
             if frozen is None:
                 frozen = inputs

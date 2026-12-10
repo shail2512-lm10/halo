@@ -59,7 +59,8 @@ def prepare_prompt_cache(model, rows, *, reviewer_tokens):
     tokenizer = AutoTokenizer.from_pretrained(model, local_files_only=True)
     tokenizer.chat_template = (Path(__file__).resolve().parents[1] / TEMPLATE).read_text()
     workspace_tools = any(row.get("family") in WORKSPACE_FAMILIES for row in rows.values())
-    tools = RoleWorkspaces().registry.to_openai_tools() if workspace_tools else None
+    live_search = any("search_web" in row.get("workspace", {}).get("tools", ()) for row in rows.values())
+    tools = RoleWorkspaces(live_search=live_search).registry.to_openai_tools() if workspace_tools else None
     return build_prompt_cache(
         tokenizer, rows, tools=tools, template_kwargs={}, context_limit=CONTEXT_LIMIT, reviewer_tokens=reviewer_tokens,
     )

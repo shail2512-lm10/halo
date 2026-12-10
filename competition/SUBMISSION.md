@@ -19,7 +19,7 @@ The experiment post-trains Muse Glimmer across repository repair, terminal workf
 
 ## Result
 
-All 144 training and 36 development references passed the isolated grader. The base-model pilot fell short of the mixed-reward threshold. Full training and held-out comparisons are pending.
+The first training block saved checkpoints for development selection. Benchmark scores are pending.
 
 ## How to reproduce
 
@@ -30,6 +30,13 @@ All 144 training and 36 development references passed the isolated grader. The b
 <!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
 
 See the [private run commands](swarm-mixed-run.md) for data preparation, calibration, and the native pilot.
+
+The LiveCodeBench scorer uses the pinned release and a local Halo vLLM server on a Linux evaluation host. Set the output directory, served checkpoint, checkpoint revision, and seed for each comparison.
+
+```bash
+bash competition/swarm_eval_local.sh "${HALO_EVAL_OUT:?}" "${HALO_EVAL_CHECKPOINT:?}" swarm \
+  "${HALO_EVAL_SEED:?}" --revision "${HALO_EVAL_REVISION:?}"
+```
 
 ## What it builds on
 

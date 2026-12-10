@@ -19,52 +19,39 @@ from huggingface_hub import hf_hub_download
 from competition.swarm_data_selection import LCB_DATASET, LCB_REVISION, SCORER_REVISION, evaluation_key
 from competition.swarm_daytona import build_competition_grading
 from competition.swarm_eval_client import VllmGenerator
-from competition.swarm_eval_report import SEEDS, WORKFLOWS, frozen_problems
-from halo.environments.sandbox.modal_sandbox import require_modal
+from competition.swarm_eval_report import GRADING_PROTOCOL, SEEDS, WORKFLOWS, frozen_problems
+from competition.swarm_lcb_isolation import CandidateProtocolError, candidate_channel, matches_output
 from halo.environments.tasks.coding.contest_datasets import decode_test_payload, format_titled_statement
 from halo.environments.tasks.coding.swarm_episode import run_episode
 from halo.environments.tasks.coding.swarm_grading import private_passed, public_feedback
 
 SCORER_BLOB = "ecc89474b813cb552ae060a53b3a7da534476968"
-# Runs only as the sandbox guest. A failing test's inputs and expected outputs stay inside the guest.
-GRADER = """
+DATA_SHA256 = "bb4c364f71921c4495a6ad15abe1a927350b720009f4933e2e71f8af0f6fd1f5"
+_OFFICIAL_FIXTURE_RUNNER = """
 import json
-import os
 import sys
+
 from testing_util import run_test
 
-sys.set_int_max_str_digits(50000)
 request = json.load(sys.stdin)
-reader, writer = os.pipe()
-pid = os.fork()
-if pid == 0:
-    os.close(reader)
-    with open(os.devnull, "w") as sink:
-        os.dup2(sink.fileno(), 1)
-        os.dup2(sink.fileno(), 2)
-    results, meta = run_test({"input_output": json.dumps(request["suite"])}, test=request["program"],
-                             timeout=request["timeout"])
-    passed = len(results) == len(request["suite"]["inputs"]) and all(float(x) > 0 for x in results)
-    timed_out = meta.get("error_code") == -3 and "time limit" in meta.get("error_message", "").lower()
-    os.write(writer, b"P" if passed else b"T" if timed_out else b"F")
-    os._exit(0)
-os.close(writer)
-_, status = os.waitpid(pid, 0)
-message = os.read(reader, 2)
-# As in the official process-level evaluator, a candidate ending the worker without results fails.
-print(json.dumps({"passed": status == 0 and message == b"P", "timeout": message == b"T"}))
+results, _ = run_test(
+    {"input_output": json.dumps(request["suite"])}, test=request["program"], timeout=request["timeout"],
+)
+print(len(results) == len(request["suite"]["inputs"]) and all(float(value) > 0 for value in results))
 """
 
 
-def scorer_image():
-    return require_modal().Image.debian_slim(python_version="3.12").pip_install("numpy==2.4.6")
-
-
-def scorer_source():
-    url = f"https://raw.githubusercontent.com/LiveCodeBench/LiveCodeBench/{SCORER_REVISION}/lcb_runner/evaluation/testing_util.py"
-    response = requests.get(url, timeout=30)
-    response.raise_for_status()
-    source = response.content
+def scorer_source(path=None):
+    if path is None:
+        root = "https://raw.githubusercontent.com/LiveCodeBench/LiveCodeBench"
+        url = f"{root}/{SCORER_REVISION}/lcb_runner/evaluation/testing_util.py"
+        with requests.Session() as session:
+            session.trust_env = False
+            response = session.get(url, timeout=30)
+            response.raise_for_status()
+            source = response.content
+    else:
+        source = path.read_bytes()
     blob = b"blob " + str(len(source)).encode() + b"\0" + source
     if hashlib.sha1(blob).hexdigest() != SCORER_BLOB:
         raise ValueError("official scorer differs from pinned git blob")
@@ -77,33 +64,43 @@ def grade(sandbox, source, program, tests, fn_name, timeout):
     if not tests:
         raise ValueError("LiveCodeBench suite is empty")
     expected_type = "functional" if fn_name else "stdin"
-    if any(t["testtype"] != expected_type for t in tests):
+    if any(test["testtype"] != expected_type for test in tests):
         raise ValueError("LiveCodeBench test type disagrees with function metadata")
+    if fn_name:
+        for test in tests:
+            json.loads(test["output"])
+            for line in test["input"].split("\n"):
+                json.loads(line)
     if not program:
         return {"passed": False, "timeout": False}
-    suite = {"inputs": [t["input"] for t in tests], "outputs": [t["output"] for t in tests], "fn_name": fn_name}
-    payload = {"program": program, "suite": suite, "timeout": timeout}
-    result = sandbox.run(
-        GRADER, stdin=json.dumps(payload), files={"testing_util.py": source}, timeout=(timeout + 1) * len(tests) + 5
-    )
-    if result.error:
-        raise RuntimeError(f"sandbox unavailable: {result.error}")
-    if result.timed_out:
-        return {"passed": False, "timeout": True}
-    if not result.ok:
-        raise RuntimeError("official scorer exited without a verdict")
-    try:
-        verdict = json.loads(result.stdout)
-        if (
-            not isinstance(verdict, dict)
-            or set(verdict) != {"passed", "timeout"}
-            or any(type(v) is not bool for v in verdict.values())
-            or (verdict["passed"] and verdict["timeout"])
-        ):
-            raise ValueError("malformed verdict")
-        return verdict
-    except (ValueError, IndexError, TypeError) as exc:
-        raise RuntimeError("official scorer did not produce a usable verdict") from exc
+    with candidate_channel(sandbox, source, timeout, len(tests)) as channel:
+        try:
+            ready = channel.exchange(None, 10)
+        except (CandidateProtocolError, TimeoutError) as exc:
+            raise RuntimeError("isolated scorer did not start") from exc
+        if ready != {"state": "ready"}:
+            raise RuntimeError("isolated scorer did not report ready")
+        try:
+            meta = {"program": program, "fn_name": fn_name, "timeout": timeout}
+            compiled = channel.exchange(meta, timeout + 1)
+            if compiled != {"state": "compiled"}:
+                return {"passed": False, "timeout": compiled == {"state": "timeout"}}
+            for test in tests:
+                reply = channel.exchange(test["input"], timeout + 1)
+                if reply == {"state": "unsupported"}:
+                    raise RuntimeError("could not verify the official semantics for this functional return type")
+                if (
+                    reply.keys() != {"state", "value"} or reply["state"] != "output"
+                    or not isinstance(reply["value"], str)
+                ):
+                    return {"passed": False, "timeout": reply == {"state": "timeout"}}
+                if not matches_output(reply["value"], test["output"], functional=bool(fn_name)):
+                    return {"passed": False, "timeout": False}
+        except TimeoutError:
+            return {"passed": False, "timeout": True}
+        except CandidateProtocolError:
+            return {"passed": False, "timeout": False}
+    return {"passed": True, "timeout": False}
 
 
 def function_prelude(source):
@@ -132,8 +129,26 @@ def verify_grader(spec, source, timeout, prelude):
             )
             if not feedback or public_grade != passed:
                 raise RuntimeError(f"public {kind} development fixture failed")
-            if grade(spec.sandbox, source, program, tests, fn_name, timeout)["passed"] != passed:
-                raise RuntimeError(f"official {kind} development fixture failed")
+            verify_pinned_fixture(spec.sandbox, source, program, tests, fn_name, timeout, passed)
+    stateful = "class Solution:\n def __init__(self): self.total = 0\n def add(self, n):\n  self.total += n\n  return self.total"
+    tests = [{"input": value, "output": result, "testtype": "functional"} for value, result in [("2", "2"), ("4", "6")]]
+    verify_pinned_fixture(spec.sandbox, source, stateful, tests, "add", timeout, True)
+    tests = [{"input": "", "output": "50000000000000001", "testtype": "stdin"}]
+    verify_pinned_fixture(spec.sandbox, source, "print(50000000000000000)", tests, None, timeout, False)
+
+
+def verify_pinned_fixture(sandbox, source, program, tests, fn_name, timeout, expected):
+    """Compare an authored fixture with the pinned scorer before querying the model."""
+    suite = {"inputs": [case["input"] for case in tests], "outputs": [case["output"] for case in tests],
+             "fn_name": fn_name}
+    result = sandbox.run(
+        _OFFICIAL_FIXTURE_RUNNER, stdin=json.dumps({"suite": suite, "program": program, "timeout": timeout}),
+        files={"testing_util.py": source}, timeout=(timeout + 1) * len(tests) + 5,
+    )
+    if not result.ok or result.stdout.strip() != str(expected):
+        raise RuntimeError("pinned LiveCodeBench scorer disagrees with an authored fixture or its runtime is unavailable")
+    if grade(sandbox, source, program, tests, fn_name, timeout)["passed"] != expected:
+        raise RuntimeError("isolated LiveCodeBench grader does not match the pinned scorer on an authored fixture")
 
 
 def save_json(path, value):
@@ -144,7 +159,7 @@ def save_json(path, value):
     os.replace(stream.name, path)
 
 
-def read_rows(manifest):
+def read_rows(manifest, data_file=None):
     expected = frozen_problems(manifest)
     if (
         manifest["scorer_revision"] != SCORER_REVISION
@@ -152,9 +167,14 @@ def read_rows(manifest):
         or manifest["dataset"] != LCB_DATASET
     ):
         raise ValueError("frozen manifest names an unexpected scorer or dataset revision")
-    path = hf_hub_download(manifest["dataset"], "test6.jsonl", repo_type="dataset", revision=LCB_REVISION)
+    path = data_file or Path(hf_hub_download(
+        manifest["dataset"], "test6.jsonl", repo_type="dataset", revision=LCB_REVISION, token=False,
+    ))
+    with path.open("rb") as binary:
+        if hashlib.file_digest(binary, "sha256").hexdigest() != DATA_SHA256:
+            raise ValueError("LiveCodeBench data differs from the pinned dataset bytes")
     seen = set()
-    with open(path) as stream:
+    with path.open(encoding="utf-8") as stream:
         for line in stream:
             row = json.loads(line)
             key = evaluation_key(row)
@@ -197,6 +217,7 @@ def evaluate(args, spec):
     root.mkdir(parents=True, exist_ok=True)
     manifest = json.loads(args.manifest.read_text())
     config = {
+        "grading_protocol": GRADING_PROTOCOL,
         "checkpoint": args.checkpoint,
         "backend": args.backend,
         "workflow": args.workflow,
@@ -222,7 +243,7 @@ def evaluate(args, spec):
         if config_path.exists() and json.loads(config_path.read_text()) != config:
             raise ValueError("output directory belongs to a different evaluation run")
         save_json(config_path, config)
-        source = scorer_source()
+        source = scorer_source(args.scorer_file) if getattr(args, "scorer_file", None) else scorer_source()
         prelude = function_prelude(source)
         verify_grader(spec, source, args.timeout, prelude)
         generate = VllmGenerator(args.endpoint, args.checkpoint, rollout_gpu=args.rollout_gpu)
@@ -276,7 +297,9 @@ def evaluate(args, spec):
 
         started = time.monotonic()
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
-            records = list(pool.map(evaluate_problem, read_rows(manifest)))
+            data_file = getattr(args, "data_file", None)
+            rows = read_rows(manifest, data_file) if data_file else read_rows(manifest)
+            records = list(pool.map(evaluate_problem, rows))
         save_json(
             root / "results.json",
             {
@@ -295,7 +318,9 @@ def main():
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--checkpoint", required=True, help="Model name of the running vLLM server")
     parser.add_argument("--revision", help="Expected immutable model revision or native checkpoint alias")
-    parser.add_argument("--backend", choices=("bubblewrap", "modal", "daytona"), default="daytona")
+    parser.add_argument("--backend", choices=("bubblewrap",), default="bubblewrap")
+    parser.add_argument("--scorer-file", type=Path, help="Local copy of the pinned LiveCodeBench scorer")
+    parser.add_argument("--data-file", type=Path, help="Local copy of the pinned test6.jsonl dataset")
     parser.add_argument("--endpoint", default="http://localhost:8000/v1")
     parser.add_argument("--workflow", choices=WORKFLOWS, required=True)
     parser.add_argument("--seed", type=int, choices=SEEDS, required=True)
@@ -314,11 +339,9 @@ def main():
         parser.error("--rollout-gpu requires a Modal replica endpoint and --gpu-count 1")
     spec = build_competition_grading(
         args.backend,
-        modal_image=scorer_image() if args.backend == "modal" else None,
         timeout=args.public_timeout,
         memory_limit_mb=args.memory_mb,
         max_output_size=args.public_output_chars,
-        modal_workers=args.workers if args.backend == "modal" else None,
     )
     try:
         evaluate(args, spec)

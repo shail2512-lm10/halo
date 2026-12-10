@@ -99,6 +99,7 @@ def test_checkpoint_selection_rejects_unmatched_development_inputs(tmp_path, mon
             "checkpoint": f"swarm-native-example-step-{step}", "data_sha256": [str(step)],
             "selection": [row["problem_id"] for row in groups], "calibration_sha256": "calibration",
             "preflight_sha256": "preflight", "prompt_cache_sha256": "prompts",
+            "rollout_seed_protocol": "problem-team-turn-and-reviewer-v1", "parallel_groups": 1,
         }))
         (path / "groups.json").write_text(json.dumps(groups))
         arguments.extend(["--development", str(path / "groups.json")])

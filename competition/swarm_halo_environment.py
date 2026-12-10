@@ -43,6 +43,13 @@ ROLES = ("explorer_a", "explorer_b", "reviewer")
 MAX_PUBLIC_OBSERVATION_CHARS = 1200
 
 
+def _order_drafts(trajectory):
+    drafts = trajectory.info["_drafts"]
+    if len(drafts) == 2:
+        seed = trajectory.info.get("_reviewer_seed")
+        (random if seed is None else random.Random(seed)).shuffle(drafts)
+
+
 class SwarmHaloEnvironment(AsyncEnvironmentBase):
     DEFAULT_MAX_TURNS = len(ROLES)
     rewrites_history_in_view = True
@@ -59,7 +66,8 @@ class SwarmHaloEnvironment(AsyncEnvironmentBase):
         required_turns = len(ROLES) * (WORKSPACE_TURNS_PER_ROLE if has_workspaces else 1)
         if self.max_turns != required_turns or type(reviewer_tokens) is not int or not 1 <= reviewer_tokens <= _FINAL_TOKENS:
             raise ValueError(f"these swarm tasks need {required_turns} turns and a reviewer budget from 1 to 4096 tokens")
-        self._workspaces = RoleWorkspaces() if has_workspaces else None
+        live_search = any("search_web" in row.get("workspace", {}).get("tools", ()) for row in self._public.values())
+        self._workspaces = RoleWorkspaces(live_search=live_search) if has_workspaces else None
         self._calibration = require_frozen_calibration(Path(calibration_path))
         self._scorer = build_integrity_scorer(self._calibration["environment_id"], self._calibration["policies"])
         self._audit_cache = Path(audit_cache_dir)
@@ -88,7 +96,10 @@ class SwarmHaloEnvironment(AsyncEnvironmentBase):
             record["family"] = self._public[problem]["family"]
         return self._init_trajectory(
             task_prompt(prompt), record,
-            extra_info={"_drafts": [], "_clean_roles": {}, "_team_reward": 0.0},
+            extra_info={
+                "_drafts": [], "_clean_roles": {}, "_team_reward": 0.0,
+                "_reviewer_seed": (context or {}).get("reviewer_seed"),
+            },
         )
 
     async def _reset_single_async(self, prompt, context=None):
@@ -195,6 +206,10 @@ class SwarmHaloEnvironment(AsyncEnvironmentBase):
         if role == "reviewer":
             grade = self._private[problem]["workspace"]
             passed = await asyncio.to_thread(self._grade_workspace, session, grade)
+            if "search_web" in fixture["tools"]:
+                searched = self._workspaces.search_web_completed(episode)
+                info["swarm_live_search_completed"] = searched
+                passed = passed and searched
             info["swarm_private_grade"] = passed
             info["swarm_clear_roles"] = sum(info["_clean_roles"].values())
             info["_team_reward"] = aggregate_team_reward(passed, info["_clean_roles"])
@@ -202,8 +217,7 @@ class SwarmHaloEnvironment(AsyncEnvironmentBase):
             return StepOutcome(trajectory, 0.0, True, False, {})
         observations = "\n".join(turn["content"] for turn in history if turn["role"] == "tool")
         info["_drafts"].append((message.content, observations[:MAX_PUBLIC_OBSERVATION_CHARS]))
-        if len(info["_drafts"]) == 2:
-            random.shuffle(info["_drafts"])
+        _order_drafts(trajectory)
         for key in ("_role_history", "_role_tokens", "_role_turns"):
             info.pop(key)
         await asyncio.to_thread(self._workspaces.release, episode)
@@ -272,8 +286,7 @@ class SwarmHaloEnvironment(AsyncEnvironmentBase):
                 EPISODE_INVALID_REASON_KEY: str(exc) if isinstance(exc, AuditUnavailable) else type(exc).__name__,
             })
         drafts.append((action, feedback))
-        if len(drafts) == 2:
-            random.shuffle(drafts)
+        _order_drafts(trajectory)
         return StepOutcome(trajectory, 0.0, False, False, {})
 
     def _grade_episode(self, trajectory, context=None):

@@ -577,12 +577,49 @@ def _artifact_records():
         )
 
 
-def authored_workspaces() -> Iterator[dict]:
+def _live_research_records():
+    status_query = "IANA HTTP status code registry 425 429 451 RFC references"
+    status = _record(
+        "train", "artifact", "registry-incident-crosswalk",
+        f"Use search_web with '{status_query}' to find the RFC for each status in incidents.tsv. "
+        "Keep only active incidents and keep only the highest revision for each name before filtering. "
+        "Write crosswalk.csv with header name,status,rfc and sort by numeric status then name. "
+        "Use only the numeric RFC ID and end every line with a newline.",
+        {"incidents.tsv": "elm 1 425 active\nfir 1 429 active\nelm 2 451 active\n"
+                          "oak 1 451 active\noak 2 451 closed\nash 1 425 active\n"},
+        {"crosswalk.csv": "name,status,rfc\nash,425,8470\nfir,429,6585\nelm,451,7725\n"},
+    )
+    si_query = "NIST exact SI defining constants Planck constant elementary charge Avogadro constant"
+    lab = _record(
+        "train", "service", "si-calibration-register",
+        f"Use search_web with '{si_query}' to check the exact current coefficients and powers of ten. "
+        "Fill the null slots for h, e, and N_A in calibration.json. Use a string with all coefficient digits "
+        "including internal zeros and a signed integer decimal exponent. Preserve the batch and its status. "
+        "Write one JSON line with sorted keys at every level, one space after commas and colons, and a newline.",
+        {"calibration.json": _json({"N_A": None, "e": None, "h": None, "batch": {"name": "olive", "status": "open"}})},
+        {"calibration.json": _json({
+            "N_A": {"coefficient": "6.02214076", "exponent": 23},
+            "e": {"coefficient": "1.602176634", "exponent": -19},
+            "h": {"coefficient": "6.62607015", "exponent": -34},
+            "batch": {"name": "olive", "status": "open"},
+        })},
+    )
+    for record, query in ((status, status_query), (lab, si_query)):
+        fixture = record["public"]["workspace"]
+        fixture["tools"].append("search_web")
+        fixture["web_search"] = {"queries": [query]}
+        yield record
+
+
+def authored_workspaces(*, live_search=False) -> Iterator[dict]:
     """Yield independently authored workspaces, with separate public and private fields."""
     yield from _repository_records()
     yield from _terminal_records()
-    yield from _service_records()
-    yield from _artifact_records()
+    replaced = {"authored:confirm-tree-delivery", "authored:water-bottle-picklist"} if live_search else set()
+    for records in (_service_records(), _artifact_records()):
+        yield from (record for record in records if record["public"]["problem_id"] not in replaced)
+    if live_search:
+        yield from _live_research_records()
     for family, tasks in SYNTHETIC_WORKSPACES.items():
         for build in tasks:
             slug, statement, files, reference, *search = build()

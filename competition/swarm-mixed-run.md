@@ -61,7 +61,11 @@ MODAL_PROFILE=flashinfer-kernelcomp MODAL_ENVIRONMENT=main MODAL_IMAGE_BUILDER_V
   --data /mnt/halo/swarm/data-synthetic-search-v1 --preflight /mnt/halo/swarm/reference-synthetic-search-v1/preflight.json
 ```
 
+Build the live-search variant with `swarm_mixed_data --live-training-search`. Reference-check the resulting corpus and use its prompt cache. If its scheduled tasks include live search, pass `--training-search-limits` as a comma-separated list of `provider:budget:requests_per_minute` entries in fallback order. Use credits for Firecrawl and Tavily and requests for Linkup. The trainer owns the shared provider budget. Daytona workspaces receive no provider keys.
+
 ## Checkpoint selection and final evaluation
+
+The development runner pins each team's generation seeds and reviewer draft order. Resume in the original output directory to retry missing grades and preserve completed team grades.
 
 At final evaluation, compare eligible checkpoints on the same six-family development split before scoring the held-out data. Prepare `DEV_PROMPT_CACHE` from the pinned tokenizer and unchanged `valid.jsonl`. Deploy the updated private `halo-swarm-vllm` app before serving the verified checkpoints.
 
@@ -75,6 +79,8 @@ python -m competition.swarm_mixed_pilot --data "$MIXED_DATA" --preflight "$DEV_P
 Pass the resulting `groups.json` files as repeated `--development` arguments to `competition.swarm_mixture`. It verifies that all candidates used the same frozen inputs and picks the earlier step on a tie.
 
 ### Held-out benchmarks
+
+Run the LiveCodeBench scoring command from [the submission description](SUBMISSION.md) once a pinned Halo vLLM replica is serving locally. Candidate programs run in a Bubblewrap jail. The outer grader compares each output with the expected output. Save each seed and workflow in its own output directory.
 
 Use `competition.swarm_eval` for the frozen 175-task LiveCodeBench set and `competition.swarm_eval_report` for the matched solo and swarm comparisons at seeds 42, 43, and 44. The [supplemental manifest](swarm_eval_subsets.json) pins 12 IDs and the official harness revision for each of the seven suites. The [Gaia2 fixture hashes](swarm_eval_gaia_fixtures.json) cover the staged validation scenarios. The [WildClawBench fixture hashes](swarm_eval_wildclaw_fixtures.json) cover the official task files. The pinned Glimmer pilot endpoint passed both streaming and non-streaming tool-call probes. Both outside judge paths and Tavily search passed generic provider probes. Verify the official harnesses against the final candidate endpoints during final evaluation. Use the same tools, task IDs, judge, and budgets for the base and trained serving checkpoints. Pass each official runner's `results.jsonl` to `competition.swarm_supplemental_report` to report missing grades and score the matched pairs. [Private pilot](https://modal.com/apps/shail251298/main/ap-2MTkbzZcpGw7qnmDsiHkql)
 

@@ -126,6 +126,26 @@ class SwarmEngine:
         with urlopen(request, timeout=850) as response:
             return json.load(response)
 
+    @modal.method(is_generator=True)
+    def generate_stream(self, payload: dict):
+        if payload.get("model") != self.checkpoint or payload.get("stream") is not True:
+            raise ValueError("A stream must name this replica's checkpoint and set stream=true")
+        request = Request(
+            "http://127.0.0.1:8000/v1/chat/completions",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+        )
+        with urlopen(request, timeout=850) as response:
+            if response.headers.get_content_type() != "text/event-stream":
+                raise ValueError("vLLM did not return a completion stream")
+            for line in response:
+                if line.startswith(b"data:"):
+                    frame = line[5:].strip()
+                    if frame == b"[DONE]":
+                        yield "[DONE]"
+                        return
+                    yield json.loads(frame)
+
     @modal.exit()
     def stop(self):
         self.process.terminate()

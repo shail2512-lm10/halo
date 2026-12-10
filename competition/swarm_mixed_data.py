@@ -31,7 +31,11 @@ def _primary_catalog(directory):
         paths = [Path(hf_hub_download(LCB_DATASET, name, repo_type="dataset", revision=LCB_REVISION)) for name in names]
     else:
         paths = [directory / name for name in names]
-    files = [[json.loads(line) for line in path.read_text().splitlines()] for path in paths]
+    fields = ("platform", "question_id", "difficulty", "question_content")
+    files = []
+    for path in paths:
+        with path.open(encoding="utf-8") as stream:
+            files.append([{key: row[key] for key in fields} for row in map(json.loads, stream)])
     previous = list(chain.from_iterable(files[:-1]))
     expected = json.loads(Path(__file__).with_name("swarm_data_evaluation.json").read_text())
     if freeze_evaluation(previous, files[-1]) != expected:
@@ -111,18 +115,22 @@ def build_splits(authored, contests, benchmarks):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--authored", type=Path, help="Optional override with split, public, and private fields in JSONL")
+    parser.add_argument("--live-training-search", action="store_true", help="Use two original live-search training tasks")
     parser.add_argument("--contest-data", type=Path, required=True)
     parser.add_argument("--contest-preflight", type=Path, required=True)
+    parser.add_argument("--contest-backend", choices=("daytona", "modal"), default="modal")
     parser.add_argument("--catalogs", type=Path, required=True)
     parser.add_argument("--primary-release", type=Path, help="Local copy of the pinned LiveCodeBench v6 release shards")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.authored is not None and args.live_training_search:
+        parser.error("--live-training-search selects tasks from the built-in authored corpus")
     candidates = list(_pairs(args.contest_data))
     verified = require_reference_preflight(
         args.contest_preflight, problem_ids=[row["problem_id"] for row, _ in candidates],
         public_sha256=_digest(args.contest_data / "train.jsonl"),
         private_sha256=_digest(args.contest_data / "train.private.jsonl"),
-        backend="modal", timeout=5.0, memory_mb=1024, output_chars=65536,
+        backend=args.contest_backend, timeout=5.0, memory_mb=1024, output_chars=65536,
     )
     benchmarks, provenance = load_benchmark_catalogs(args.catalogs)
     primary, primary_provenance = _primary_catalog(args.primary_release)
@@ -132,7 +140,7 @@ def main():
 
         authored_text = "\n".join(
             json.dumps(task, allow_nan=False, sort_keys=True)
-            for task in chain(authored_programming(), authored_workspaces())
+            for task in chain(authored_programming(), authored_workspaces(live_search=args.live_training_search))
         )
     else:
         authored_text = args.authored.read_text()

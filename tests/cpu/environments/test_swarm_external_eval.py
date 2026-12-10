@@ -7,7 +7,10 @@ from io import BytesIO
 from types import SimpleNamespace
 from urllib.request import Request, urlopen
 
+import huggingface_hub
+import pyarrow as pa
 import pytest
+from pyarrow import parquet
 
 from competition import swarm_external_eval as external
 from competition import swarm_outside_models as outside
@@ -75,6 +78,40 @@ def test_openclaw_cannot_use_nonstreaming_loopback_gateway():
     assert external.verify_endpoint(endpoint, streaming=False) == tuple(endpoint.values())
 
 
+def test_supplemental_endpoint_accepts_only_matching_alias_and_attested_revision():
+    alias = "swarm-native-block-one-step-5"
+    endpoint = {
+        "url": "http://host.docker.internal:8765/v1", "model": alias,
+        "revision": alias, "token_env": "SWARM_EVAL_GATEWAY_TOKEN_TRAINED",
+    }
+    assert external.verify_endpoint(endpoint, streaming=True) == (endpoint["url"], alias, alias)
+    with pytest.raises(ValueError, match="revision"):
+        external.verify_endpoint({**endpoint, "revision": alias[:-1] + "1"}, streaming=True)
+    with pytest.raises(ValueError, match="HTTPS"):
+        external.verify_endpoint({**endpoint, "url": "http://outside.example/v1"}, streaming=True)
+    with pytest.raises(ValueError, match="exact requested"):
+        external.verify_served_identity({"data": [{"id": alias}]}, alias, alias)
+    with pytest.raises(ValueError, match="exact requested"):
+        external.verify_served_identity({"data": [{"id": alias, "revision": "other"}]}, alias, alias)
+    external.verify_served_identity({"data": [{"id": alias, "revision": alias}]}, alias, alias)
+
+
+def test_gaia_staging_preserves_interleaved_manifest_order(tmp_path, monkeypatch):
+    content = b'{"scenario": "valid"}'
+    scenarios = ["ambiguity/scenario_2/1", "search/scenario_1/1", "ambiguity/scenario_3/1"]
+    files = {
+        "ambiguity": tmp_path / "ambiguity.parquet",
+        "search": tmp_path / "search.parquet",
+    }
+    for category, path in files.items():
+        rows = [{"scenario_id": item.split("/")[1], "data": content.decode()}
+                for item in scenarios if item.startswith(category + "/")]
+        parquet.write_table(pa.Table.from_pylist(rows), path)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download",
+                        lambda _source, name, **kwargs: str(files[name.split("/")[0]]))
+    screened = {task: {"sha256": hashlib.sha256(content).hexdigest()} for task in scenarios}
+    assert list(external.stage_gaia(scenarios, screened, tmp_path)) == scenarios
+
 def test_wildclaw_stages_cache_symlinks_as_local_files(tmp_path):
     harness = tmp_path / "official"
     runtime = tmp_path / "runtime"
@@ -136,7 +173,9 @@ def test_benchmark_judge_fallback_restarts_both_arms(monkeypatch, tmp_path):
     monkeypatch.setenv("NEBIUS_TOKEN_FACTORY_API_KEY", "backup-key")
     monkeypatch.setattr(external, "verify_checkout", lambda *_: None)
     monkeypatch.setattr(external, "stage_gaia", lambda *_: {"scenario": tmp_path / "fixture"})
-    monkeypatch.setattr(external, "verify_endpoint", lambda endpoint, **_: ("http://local", endpoint, "pin"))
+    monkeypatch.setattr(
+        external, "verify_endpoint", lambda endpoint, **_: ("http://local", endpoint["model"], endpoint["revision"]),
+    )
     monkeypatch.setattr(external, "probe_gaia", lambda *_: None)
     calls = []
 
@@ -150,11 +189,13 @@ def test_benchmark_judge_fallback_restarts_both_arms(monkeypatch, tmp_path):
     output = tmp_path / "results"
     args = SimpleNamespace(suite="gaia2", output=output, harness=tmp_path / "harness", smoke_task=None)
     metadata = {"harness_revision": "pin", "judge_routes": [asdict(route) for route in routes]}
-    external.run_evaluation(args, ["scenario"], {}, {"base": "base", "trained": "trained"}, metadata)
+    endpoints = {"base": {"model": "base", "revision": "pin-1"}, "trained": {"model": "trained", "revision": "pin-2"}}
+    external.run_evaluation(args, ["scenario"], {}, endpoints, metadata)
     assert calls == [("baseten", ("base", "trained")), ("nebius", ("base", "trained"))]
     rows = list(map(json.loads, (output / "results.jsonl").read_text().splitlines()))
     assert [row["arm"] for row in rows] == ["base", "trained"]
     assert {row["judge"]["provider"] for row in rows} == {"nebius"}
+    assert [row["model_revision"] for row in rows] == ["pin-1", "pin-2"]
     assert "capacity_exhausted" in (output / "judge_attempts.jsonl").read_text()
 
 

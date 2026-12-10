@@ -112,5 +112,39 @@ def test_frozen_search_returns_only_fixture_hits_and_has_no_filesystem_access():
     asyncio.run(play())
 
 
+def test_live_search_only_for_declared_fixture_and_exact_query(monkeypatch):
+    assert RoleWorkspaces().registry.get("search_web") is None
+    workspaces = RoleWorkspaces(live_search=True)
+    fixture = {
+        "files": {"instructions.txt": "Use the official announcement."},
+        "tools": ["search_web"],
+        "writable": [],
+        "web_search": {"queries": ["Official archive hours"]},
+    }
+    calls = []
+
+    def relay(query):
+        calls.append(query)
+        return {"results": [{"title": "Archive opening times"}]}
+
+    monkeypatch.setattr("competition.swarm_role_workspaces.search_training_web", relay)
+
+    async def play():
+        session = workspaces.start(1, fixture, Sandbox)
+        assert not workspaces.search_web_completed(1)
+        bad = await workspaces.call("search_web", {"query": "Different query"}, fixture, session, episode=1)
+        assert "refused" in bad
+        assert "Archive opening times" in await workspaces.call(
+            "search_web", {"query": "Official archive hours"}, fixture, session, episode=1,
+        )
+        assert workspaces.search_web_completed(1)
+        assert calls == ["Official archive hours"]
+        assert session.files == fixture["files"]
+        workspaces.release(1)
+        assert not workspaces.search_web_completed(1)
+
+    asyncio.run(play())
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

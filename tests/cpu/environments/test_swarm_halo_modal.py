@@ -204,6 +204,33 @@ async def test_recovered_pilot_resumes_two_groups_without_replaying_completed_ta
     assert results[0]["parallel_group_limit"] == results[2]["parallel_group_limit"] == 2
 
 
+async def test_development_resume_retries_only_missing_team_grades(monkeypatch, tmp_path):
+    problems = ["incomplete", "complete"]
+    public = {problem: {"problem_id": problem, "family": "repository"} for problem in problems}
+    manifest = {"selection": problems}
+    (tmp_path / "run.json").write_text(json.dumps(manifest))
+    (tmp_path / "groups.json").write_text(json.dumps([
+        {**public["incomplete"], "teams": [1, None, 0, 1], "causes": [None, "timeout", None, None],
+         "diagnostics": [{}, None, {}, {}], "rollout_seconds": 12},
+        {**public["complete"], "teams": [1, 1, 1, 1], "causes": [None] * 4,
+         "diagnostics": [{}] * 4, "rollout_seconds": 16},
+    ]))
+    calls = []
+
+    async def play(_, session, server, row, team):
+        calls.append((row["problem_id"], team, server))
+        return 0, None, {"retry": True}
+
+    monkeypatch.setattr(swarm_mixed_pilot, "_play", play)
+    results = await swarm_mixed_pilot._collect_groups(
+        None, None, (0, 1), public, problems, tmp_path, manifest, retry_incomplete=True,
+    )
+    assert calls == [("incomplete", 1, 1)]
+    assert [row["teams"] for row in results] == [[1, 0, 0, 1], [1, 1, 1, 1]]
+    assert results[0]["diagnostics"][1] == {"retry": True}
+    assert results[0]["rollout_seconds"] >= 12
+
+
 async def test_automatic_retests_give_each_deficient_family_a_turn(monkeypatch, tmp_path):
     deficits = {"repository": 1, "contest": 1, "service": 0}
     initial = [

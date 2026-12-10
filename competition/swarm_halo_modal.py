@@ -8,7 +8,7 @@ import signal
 import subprocess
 import sys
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
@@ -90,11 +90,12 @@ def _wait_for_training(trainer, servers, deadline=None):
 
 
 def _run_native_processes(
-    model, config, *, resume=False, restart=False, deadline=None, pilot_args=None, stop_after_first=False,
+    model, config, *, resume=False, restart=False, deadline=None, pilot_args=None, stop_after_first=False, search=None,
 ):
     _prepare_server_python()
     env = {
-        **os.environ,
+        **{key: value for key, value in os.environ.items()
+           if key not in {"FIRECRAWL_API_KEY", "TAVILY_API_KEY", "LINKUP_API_KEY"}},
         "HF_HOME": "/mnt/halo/hf", "HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1",
         "NCCL_NET": "Socket", "NCCL_IB_DISABLE": "1", "NCCL_SOCKET_IFNAME": "lo",
         "HALO_NCCL_SYNC_TIMEOUT_SECONDS": "300",
@@ -143,6 +144,8 @@ def _run_native_processes(
                 **env, "CUDA_VISIBLE_DEVICES": "0,1,2,3", "PYTHONPATH": str(workspace),
                 "TRITON_CACHE_DIR": "/tmp/halo-triton", "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
                 "SWARM_STOP_AFTER_FIRST": "1" if stop_after_first else "0",
+                **({"SWARM_TRAINING_SEARCH_URL": search.url, "SWARM_TRAINING_SEARCH_TOKEN": search.token}
+                   if search is not None else {}),
             },
         )
         _wait_for_training(trainer, [server for _, server in servers], deadline=deadline)
@@ -214,6 +217,7 @@ def _require_smoke_update(checkpoint):
 def train(
     run_id, problems, calibration, data, preflight, steps, start_checkpoint, reviewer_tokens, mixture=None, resume=False,
     stop_after_first=False, smoke_seconds=0, verify_resume=False, preflight_run_id="", offload_checkpoint_activations=False,
+    training_search_limits="",
 ):
     import yaml  # noqa: PLC0415 - native Halo image.
 
@@ -222,6 +226,14 @@ def train(
         prepare_activation_offload_config,
         prepare_native_config,
     )
+    from competition.swarm_pilot import _rows, _write  # noqa: PLC0415 - native Halo image.
+    from competition.swarm_training_search import (  # noqa: PLC0415 - trainer-side search only.
+        SEARCH_KEY_NAMES,
+        open_training_search_relay,
+        parse_training_search_limits,
+        training_search_queries,
+    )
+    from competition.swarm_wildclaw import SearchAllocation, SearchRouter, credit_snapshot  # noqa: PLC0415
 
     volume.reload()
     output = NATIVE_RUNS / run_id
@@ -264,13 +276,43 @@ def train(
             deadline = min(deadline, time.monotonic() + remaining)
     elif (output / "smoke-budget-seconds").exists():
         raise ValueError("resume the native smoke with its original --smoke-seconds budget")
+    queries = ()
+    if mixture is not None:
+        with (output / "inputs/train.jsonl").open() as stream:
+            selected = {json.loads(line)["problem_id"] for line in stream}
+        queries = training_search_queries(_rows(output / "inputs/public.jsonl", selected).values())
+    if bool(queries) != bool(training_search_limits):
+        raise ValueError("Supply training search limits exactly when the scheduled tasks use live web search")
+    search_relay = nullcontext()
+    router = None
+    if queries:
+        _record_input(output / "inputs/training-search-limits", training_search_limits)
+        usage_path = output / "training-search-usage.json"
+        history = json.loads(usage_path.read_text()) if usage_path.exists() else {}
+        prior = history.get("reserved", {})
+        limits = parse_training_search_limits(training_search_limits)
+        available = [
+            SearchAllocation(item.provider, item.budget - prior.get(item.provider, 0), item.requests_per_minute)
+            for item in limits if item.budget > prior.get(item.provider, 0)
+        ]
+        if not available:
+            raise ValueError("The original training search budget is exhausted")
+        keys = {item.provider: os.environ[SEARCH_KEY_NAMES[item.provider]] for item in available}
+        snapshots = {name: credit_snapshot(name, key) for name, key in keys.items()}
+        router = SearchRouter(available, keys, snapshots=snapshots)
+        search_relay = open_training_search_relay(router, queries, redact=keys.values())
+        # Commit a worst-case charge first. A killed allocation cannot reset the original provider caps on resume.
+        _write(usage_path, {
+            "reserved": {item.provider: item.budget for item in limits}, "attempts": history.get("attempts", []),
+        })
     volume.commit()
     try:
         try:
-            _run_native_processes(
-                model, config, resume=resume and bool(complete), restart=restart, deadline=deadline,
-                stop_after_first=stop_after_first or verify_resume,
-            )
+            with search_relay as search:
+                _run_native_processes(
+                    model, config, resume=resume and bool(complete), restart=restart, deadline=deadline,
+                    stop_after_first=stop_after_first or verify_resume, search=search,
+                )
             if verify_resume:
                 first = resolve_swarm_checkpoint(f"swarm-native-{run_id}-step-1")
                 _require_smoke_update(first)
@@ -290,6 +332,13 @@ def train(
             verify_training_exposure(output / "inputs/train.jsonl", checkpoint_dir, max(outcome["saved_steps"]))
         (output / "outcome.json").write_text(json.dumps(outcome, sort_keys=True) + "\n")
     finally:
+        if router is not None:
+            summary = router.provenance()
+            _write(usage_path, {
+                "reserved": {item.provider: prior.get(item.provider, 0)
+                             + summary["providers"].get(item.provider, {}).get("reserved", 0) for item in limits},
+                "attempts": [*history.get("attempts", []), summary],
+            })
         volume.commit()
 
 
@@ -300,6 +349,7 @@ def main(
     mixture_file: str = "", resume: bool = False,
     stop_after_first: bool = False, smoke_seconds: int = 0, verify_resume: bool = False, preflight_run_id: str = "",
     offload_checkpoint_activations: bool = False,
+    training_search_limits: str = "",
 ):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", run_id) or steps < 1:
         raise ValueError("use a simple private run ID and a positive number of updates")
@@ -325,8 +375,19 @@ def main(
     if len(ids) < 4 or not all(ids) or len(set(ids)) != len(ids):
         raise ValueError("provide four or more distinct reference-checked training problems")
     keys = {name: os.environ.get(name) for name in ("WHITECIRCLE_API_KEY", "DAYTONA_API_KEY")}
+    if training_search_limits:
+        from competition.swarm_training_search import (  # noqa: PLC0415 - optional search credentials.
+            SEARCH_KEY_NAMES,
+            parse_training_search_limits,
+        )
+
+        if not mixture_file:
+            raise ValueError("Live search requires a frozen training mixture")
+        for limit in parse_training_search_limits(training_search_limits):
+            name = SEARCH_KEY_NAMES[limit.provider]
+            keys[name] = os.environ.get(name)
     if not all(keys.values()):
-        raise ValueError("load WHITECIRCLE_API_KEY and DAYTONA_API_KEY from the ignored .env into the caller")
+        raise ValueError("load the required grading and configured search credentials from the ignored .env")
     trainer = train.with_options(secrets=[modal.Secret.from_dict(keys)])
     mixture = json.loads(Path(mixture_file).read_text()) if mixture_file else None
     if mixture is not None:
@@ -334,6 +395,7 @@ def main(
     trainer.remote(
         run_id, ids, Path(calibration_file).read_text(), data, preflight, steps, start_checkpoint, reviewer_tokens,
         mixture, resume, stop_after_first, smoke_seconds, verify_resume, preflight_run_id, offload_checkpoint_activations,
+        training_search_limits,
     )
 
 

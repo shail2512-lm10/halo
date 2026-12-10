@@ -1,6 +1,7 @@
 """Register the swarm and run Halo's environmental GRPO entry point."""
 
 import json
+import math
 import os
 from pathlib import Path
 from weakref import ref
@@ -102,6 +103,21 @@ class SwarmTeamTrainer(DistributedAsyncEnvironmentalGRPOTrainer):
         super()._track_zero_gradient_round(advantages, ratio, loss_mask, rollout_results)
         if os.environ.get("SWARM_STOP_AFTER_FIRST") == "1" and not self._policy_gradient_seen:
             raise RuntimeError("the native smoke cannot save before a nonzero policy-gradient round")
+
+    def _hand_over_verdict(self, optimizer):
+        """Let tied rounds advance the data cursor while leaving the optimizer untouched."""
+        if self._zero_gradient_rounds and not getattr(self, "_materializing_optimizer_state", False):
+            if self._device_skip is not None:
+                step, _ = self._device_skip
+                if self._verdict_copied is not None:
+                    self._verdict_copied.synchronize()
+                norm = float(self._verdict_norm)
+                if not math.isfinite(norm):
+                    return super()._hand_over_verdict(optimizer)
+                self._device_skip = None
+                self._record_verdict(step, norm)
+            self._skip_next_optimizer_step = True
+        return super()._hand_over_verdict(optimizer)
 
     def _apply_breaker_and_record_metrics(
         self, rewards, gathered_rewards, gathered_state, rows, scores, loss_mask,

@@ -12,6 +12,7 @@ from competition.swarm_data_selection import evaluation_key
 
 SEEDS = (42, 43, 44)
 WORKFLOWS = ("solo", "swarm")
+GRADING_PROTOCOL = "lcb-pinned-stream-v1"
 
 
 def frozen_problems(manifest):
@@ -105,6 +106,8 @@ def main():
         if result["manifest"] != manifest:
             raise ValueError(f"{run} used a different frozen problem manifest")
         config = result["config"]
+        if config.get("grading_protocol") != GRADING_PROTOCOL:
+            raise ValueError(f"{run} lacks isolated-grader provenance")
         run_limits = {k: config[k] for k in ("backend", "timeout", "public_timeout", "public_output_chars", "memory_mb", "gpu_count")}
         run_limits["rollout_gpu"] = config.get("rollout_gpu")
         run_limits["workers"] = config.get("workers", 1)
@@ -112,6 +115,8 @@ def main():
             raise ValueError(f"{run} used different scoring limits")
         limits = run_limits
         checkpoint, revision = config["checkpoint"], config.get("revision")
+        if not revision:
+            raise ValueError(f"{run} lacks a checkpoint revision")
         if revisions.setdefault(checkpoint, revision) != revision:
             raise ValueError(f"{run} used a different revision of {checkpoint}")
         rows.extend(result["verdicts"])

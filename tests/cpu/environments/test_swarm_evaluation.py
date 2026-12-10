@@ -1,5 +1,6 @@
 import json
 import threading
+from contextlib import nullcontext
 from dataclasses import dataclass
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -10,6 +11,7 @@ from competition import swarm_eval
 from competition.swarm_eval import grade
 from competition.swarm_eval_client import VllmGenerator
 from competition.swarm_eval_report import paired_report
+from competition.swarm_lcb_isolation import CandidateProtocolError, matches_output
 
 
 def test_paired_intervals_resample_problems_with_all_seeds_together():
@@ -41,20 +43,55 @@ def test_paired_intervals_resample_problems_with_all_seeds_together():
         paired_report(rows + rows[:1], expected, "before", "after")
 
 
-def test_scorer_and_server_faults_cannot_become_model_verdicts():
-
+def test_scorer_and_server_faults_cannot_become_model_verdicts(monkeypatch):
     tests = [{"input": "2", "output": "3", "testtype": "functional"}]
-    sandbox = Mock(isolated=False)
+    sandbox = SimpleNamespace(isolated=False)
+    start = Mock()
+    monkeypatch.setattr(swarm_eval, "candidate_channel", start)
     with pytest.raises(ValueError, match="isolated"):
         grade(sandbox, "source", "candidate", tests, "increment", 6)
-    sandbox.run.assert_not_called()
+    start.assert_not_called()
     sandbox.isolated = True
-    sandbox.run.return_value = SimpleNamespace(error="unavailable")
-    with pytest.raises(RuntimeError, match="unavailable"):
+    start.side_effect = RuntimeError("sandbox unavailable")
+    with pytest.raises(RuntimeError, match="sandbox unavailable"):
         grade(sandbox, "source", "candidate", tests, "increment", 6)
-    sandbox.run.return_value = SimpleNamespace(error=None, timed_out=False, ok=True, stdout="unexpected output")
-    with pytest.raises(RuntimeError, match="usable verdict"):
+    start.side_effect = None
+    start.return_value = nullcontext(Mock(exchange=Mock(side_effect=CandidateProtocolError("closed"))))
+    with pytest.raises(RuntimeError, match="did not start"):
         grade(sandbox, "source", "candidate", tests, "increment", 6)
+
+
+def test_grader_sends_one_input_and_compares_expected_output_outside_guest(monkeypatch):
+    inputs = [
+        {"input": "2", "output": "5", "testtype": "functional"},
+        {"input": "7", "output": "8", "testtype": "functional"},
+    ]
+    sandbox = SimpleNamespace(isolated=True)
+    channel = Mock(exchange=Mock(side_effect=[
+        {"state": "ready"}, {"state": "compiled"}, {"state": "output", "value": "4"},
+    ]))
+    start = Mock(return_value=nullcontext(channel))
+    monkeypatch.setattr(swarm_eval, "candidate_channel", start)
+    assert grade(sandbox, "pinned scorer", "candidate", inputs, "increment", 6) == {"passed": False, "timeout": False}
+    assert [call.args[0] for call in channel.exchange.call_args_list] == [
+        None, {"program": "candidate", "fn_name": "increment", "timeout": 6}, "2",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("prediction", "expected", "functional", "passed"),
+    [
+        (" 1.00  02\nINFO\n", "1 2.0\nINFO", False, True),
+        ("50000000000000000", "50000000000000001", False, False),
+        ("YES  NO", "YES NO", False, False),
+        ("1\n\n2", "1\n2", False, False),
+        ("[1.0, True]", "[1, 1]", True, True),
+        ("[(1,)]", "[[1]]", True, False),
+        ("{3: 1}", '{"3": 1}', True, False),
+    ],
+)
+def test_isolated_comparison_matches_pinned_output_rules(prediction, expected, functional, passed):
+    assert matches_output(prediction, expected, functional=functional) == passed
 
 
 def test_engine_requires_complete_token_trace_and_checkpoint_identity(monkeypatch):
