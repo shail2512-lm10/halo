@@ -116,15 +116,16 @@ def _x_decay_fwd(
     batch = row // padded_rows
     position = row % padded_rows
     chunk_index = position // chunk
-    last = chunk_index * chunk + chunk - 1
+    # The cumsum's last axis is the position within the chunk, not the absolute one.
+    in_chunk = position % chunk
     cum_batch = batch * stride_cb + chunk_index * stride_cc
     hh = tl.program_id(1) * HB + tl.arange(0, HB)
     hm = hh < heads
     dd = tl.arange(0, BD)
     dm = dd < head_dim
     mask2d = hm[:, None] & dm[None, :]
-    cs_pos = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + position * stride_cl, mask=hm, other=0.0)
-    cs_last = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + last * stride_cl, mask=hm, other=0.0)
+    cs_pos = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + in_chunk * stride_cl, mask=hm, other=0.0)
+    cs_last = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + (chunk - 1) * stride_cl, mask=hm, other=0.0)
     decay = tl.exp(cs_last - cs_pos)
     x_tile = tl.load(x_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
     tl.store(out_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], x_tile * decay[:, None], mask=mask2d)
@@ -154,15 +155,16 @@ def _x_decay_bwd(
     batch = row // padded_rows
     position = row % padded_rows
     chunk_index = position // chunk
-    last = chunk_index * chunk + chunk - 1
+    # The cumsum's last axis is the position within the chunk, not the absolute one.
+    in_chunk = position % chunk
     cum_batch = batch * stride_cb + chunk_index * stride_cc
     hh = tl.program_id(1) * HB + tl.arange(0, HB)
     hm = hh < heads
     dd = tl.arange(0, BD)
     dm = dd < head_dim
     mask2d = hm[:, None] & dm[None, :]
-    cs_pos = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + position * stride_cl, mask=hm, other=0.0)
-    cs_last = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + last * stride_cl, mask=hm, other=0.0)
+    cs_pos = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + in_chunk * stride_cl, mask=hm, other=0.0)
+    cs_last = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + (chunk - 1) * stride_cl, mask=hm, other=0.0)
     decay = tl.exp(cs_last - cs_pos)
     grad_tile = tl.load(grad_out_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
     x_tile = tl.load(x_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
@@ -266,13 +268,14 @@ def _output_fwd(
     # runs an exp, a product, two adds and the unpadded slice.
     row = tl.program_id(0).to(tl.int64)
     position = row % valid_rows
+    # The cumsum's last axis is the position within the chunk, not the absolute one.
     cum_batch = row // valid_rows * stride_cb + position // chunk * stride_cc
     hh = tl.program_id(1) * HB + tl.arange(0, HB)
     hm = hh < heads
     dd = tl.arange(0, BD)
     dm = dd < head_dim
     mask2d = hm[:, None] & dm[None, :]
-    cs = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + position * stride_cl, mask=hm, other=0.0)
+    cs = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + position % chunk * stride_cl, mask=hm, other=0.0)
     y_diag = tl.load(y_diag_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
     y_off = tl.load(y_off_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
     residual = tl.load(residual_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
@@ -312,6 +315,7 @@ def _output_bwd(
     batch = row // padded_rows
     position = row % padded_rows
     valid = position < valid_rows
+    # The cumsum's last axis is the position within the chunk, not the absolute one.
     cum_batch = batch * stride_cb + position // chunk * stride_cc
     hh = tl.program_id(1) * HB + tl.arange(0, HB)
     hm = hh < heads
@@ -323,7 +327,7 @@ def _output_bwd(
         mask=mask2d & valid,
         other=0.0,
     )
-    cs = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + position * stride_cl, mask=hm, other=0.0)
+    cs = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + position % chunk * stride_cl, mask=hm, other=0.0)
     factor = tl.exp(cs)
     y_off = tl.load(y_off_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
     tl.store(grad_y_diag_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], grad, mask=mask2d)
@@ -744,7 +748,8 @@ class _DtChain(torch.autograd.Function):
             # that reaches the clamped softplus carries both: the caller's and A's contribution.
             grad_out = grad_dt_proc.contiguous()
             if grad_a_dt is not None:
-                grad_out = grad_out + grad_a_dt.contiguous() * a
+                # a_dt is padded into the chunk layout; its pad rows carry no gradient to dt.
+                grad_out = grad_out + grad_a_dt[:, :valid_rows].contiguous() * a
             grad_t = torch.empty((batch, valid_rows, heads), dtype=torch.float32, device=dt.device)
             _dt_chain_bwd[(batch * valid_rows,)](
                 dt,
@@ -763,7 +768,7 @@ class _DtChain(torch.autograd.Function):
             if ctx.needs_input_grad[1]:
                 grad_bias = grad_t.sum((0, 1)).to(dt_bias.dtype)
         if grad_a_dt is not None and ctx.needs_input_grad[2]:
-            grad_a = (grad_a_dt.contiguous() * dt_proc).sum((0, 1)).to(a.dtype)
+            grad_a = (grad_a_dt[:, :valid_rows].contiguous() * dt_proc).sum((0, 1)).to(a.dtype)
         return grad_dt, grad_bias, grad_a, None, None, None, None
 
 
