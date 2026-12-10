@@ -102,9 +102,13 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
 
     L = torch.exp(nemotron_modeling.segment_sum(A))
     G = torch.einsum("bclgn,bcsgn->bclsg", C, B)
-    M = G.repeat_interleave(heads_per_group, dim=-1) * L.permute(0, 2, 3, 4, 1)
+    # The diagonal keeps the group axis and splits L's head axis per group, instead of materializing G once per
+    # head: the same products, one [b, c, l, s, heads] tensor fewer in the forward and in the backward.
+    L_groups = L.reshape(batch, groups, heads_per_group, chunks, chunk_size, chunk_size).permute(0, 3, 4, 5, 1, 2)
+    M = G[..., None] * L_groups
     del G, L
-    y_diag = torch.einsum("bclsh,bcshp->bclhp", M, x)
+    x_groups = x.reshape(batch, chunks, chunk_size, groups, heads_per_group, head_dim)
+    y_diag = torch.einsum("bclsgq,bcsgqp->bclgqp", M, x_groups).reshape(batch, chunks, chunk_size, heads, head_dim)
     del M
 
     decay = torch.exp(A_cumsum[:, :, :, -1:] - A_cumsum).permute(0, 2, 3, 1)[..., None]
