@@ -175,6 +175,15 @@ def _debug_scan_grads() -> None:
 
 
 def main() -> None:
+    # Warm the fused regions' binaries the way a run does: the bench never passes through a mixer
+    # forward, where the warm-up latches, so it compiles here instead. The base tree has no fused
+    # regions to warm.
+    try:
+        from halo.kernels import nemotron_chunk_scan as fused_scan
+
+        fused_scan.warm_nemotron_scan_kernels(torch.device("cuda"))
+    except ImportError:
+        pass
     # `compiled` / `compiled-dynamic` run the same scan under torch.compile: Inductor fuses the elementwise
     # chains into Triton kernels, the ceiling a hand-written kernel could reach, without touching halo/.
     # The dynamic form is the one production would run: a packed row's document batches vary in shape.
