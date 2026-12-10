@@ -110,7 +110,8 @@ def _check_shape(length: int, packed: bool) -> None:
         (a - b).abs().max().item() / max(b.abs().max().item(), 1.0)
         for a, b in zip(all_grads[0], all_grads[1], strict=True)
     ]
-    per_input = ", ".join(f"{name} {diff:.2e}" for name, diff in zip(inputs, grad_diffs, strict=True))
+    grad_names = [name for name, value in inputs.items() if value.requires_grad]
+    per_input = ", ".join(f"{name} {diff:.2e}" for name, diff in zip(grad_names, grad_diffs, strict=True))
     print(  # noqa: T201
         f"[scan-bench] {'packed' if packed else 'single'} {length} check: output max abs "
         f"{(fused - eager).abs().max().item():.2e} ({(fused - eager).abs().max().item() / output_scale:.2e} rel), "
