@@ -84,6 +84,7 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
     groups, state_size = B.shape[2:]
     heads_per_group = heads // groups
 
+    pad_size = (chunk_size - length % chunk_size) % chunk_size
     if fused_scan.enabled() and hidden_states.is_cuda:
         # The fused regions' one-pass kernels replace the eager chains below: the same values, written
         # straight into the chunk layout the contractions read, without the casts, pads and products the
@@ -100,7 +101,6 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
         dt = torch.clamp(dt, min=dt_limit[0], max=dt_limit[1]).float()
 
         hidden_states = hidden_states.float()
-        pad_size = (chunk_size - length % chunk_size) % chunk_size
         residual = D[..., None] * nemotron_modeling.pad_tensor_by_size(hidden_states, pad_size)
 
         x, A, B, C = (
