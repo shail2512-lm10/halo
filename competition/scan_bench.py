@@ -119,10 +119,59 @@ def _check_shape(length: int, packed: bool) -> None:
     )
 
 
+def _debug_x_residual() -> None:
+    """The x/residual Function's backward alone, against the eager formula it replaces."""
+    batch, valid_rows, heads, head_dim, chunk = 1, 100, 8, 16, 32
+    generator = torch.Generator().manual_seed(7)
+    hidden = torch.randn(batch, valid_rows, heads, head_dim, generator=generator).cuda().requires_grad_(True)
+    dt_proc = torch.rand(batch, valid_rows, heads, generator=generator).cuda()
+    d = torch.randn(heads, generator=generator).cuda()
+    from halo.kernels import nemotron_chunk_scan as fused
+
+    x, residual = fused.x_residual(hidden, dt_proc, d, chunk)
+    grad = torch.autograd.grad(x.float().pow(2).sum() + residual.float().pow(2).sum(), hidden)[0]
+
+    hidden_eager = hidden.detach().clone().requires_grad_(True)
+    padded_rows, _ = fused.chunk_pad(valid_rows, chunk)
+    padded = torch.cat([hidden_eager, torch.zeros(batch, padded_rows - valid_rows, heads, head_dim, device="cuda")], 1)
+    x_eager = padded * dt_proc[..., None]
+    residual_eager = d[..., None] * padded
+    grad_eager = torch.autograd.grad(x_eager.pow(2).sum() + residual_eager.pow(2).sum(), hidden_eager)[0]
+    print(  # noqa: T201
+        f"[scan-bench] x_residual unit: grad max abs {(grad - grad_eager).abs().max().item():.2e} "
+        f"({(grad - grad_eager).abs().max().item() / max(grad_eager.abs().max().item(), 1.0):.2e} rel)"
+    )
+
+
+def _debug_scan_grads() -> None:
+    """The scan's hidden-states gradient, fused against eager, with the two product terms split."""
+    arguments = _arguments()
+    inputs = _inputs(1024, False)
+    tensors = _grad_tensors(inputs)
+    grads = {}
+    outputs = {}
+    for flag in ("1", "0"):
+        os.environ["HALO_FUSED_SCAN"] = flag
+        output = nemotron_h._document_chunk_scan(**inputs, **arguments)
+        grads[flag] = torch.autograd.grad(output.float().pow(2).sum(), tensors)[0].detach().clone()
+        outputs[flag] = output.detach().clone()
+    os.environ.pop("HALO_FUSED_SCAN", None)
+    fused, eager = grads["1"], grads["0"]
+    print(f"[scan-bench] hidden grad: fused max abs {fused.abs().max().item():.4e}, eager max abs {eager.abs().max().item():.4e}")  # noqa: T201
+    where = (fused - eager).abs().argmax().item()
+    print(f"[scan-bench] worst element {where}: fused {fused.flatten()[where].item():.4e}, eager {eager.flatten()[where].item():.4e}")  # noqa: T201
+    ratio = (fused.flatten()[where] / eager.flatten()[where]).item()
+    print(f"[scan-bench] fused/eager at worst element: {ratio:.4f}")  # noqa: T201
+
+
 def main() -> None:
     # `compiled` / `compiled-dynamic` run the same scan under torch.compile: Inductor fuses the elementwise
     # chains into Triton kernels, the ceiling a hand-written kernel could reach, without touching halo/.
     # The dynamic form is the one production would run: a packed row's document batches vary in shape.
+    if len(sys.argv) > 1 and sys.argv[1] == "debug":
+        _debug_x_residual()
+        _debug_scan_grads()
+        return
     if len(sys.argv) > 1 and sys.argv[1].startswith("compiled"):
         dynamic = sys.argv[1] == "compiled-dynamic"
         nemotron_h._grouped_chunk_scan = torch.compile(nemotron_h._grouped_chunk_scan, dynamic=dynamic)

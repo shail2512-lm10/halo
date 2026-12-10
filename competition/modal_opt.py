@@ -220,6 +220,26 @@ BASE_CHECKOUT = "/root/halo-base"
     secrets=[modal.Secret.from_name("huggingface-secret"), modal.Secret.from_name("github-secret")],
     timeout=4 * 3600,
 )
+def scanbench_debug() -> None:
+    """The bench's debug mode on the head tree alone: the fused regions' backwards split apart."""
+    env = dict(os.environ) | {"PYTHONDONTWRITEBYTECODE": "1"}
+    _prepare(env)
+    subprocess.run(
+        ["python", f"{CHECKOUT}/competition/scan_bench.py", "debug"],
+        check=True,
+        cwd=CHECKOUT,
+        env=env | {"PYTHONPATH": CHECKOUT},
+    )
+    volume.commit()
+
+
+@app.function(
+    image=image,
+    gpu="B200",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret"), modal.Secret.from_name("github-secret")],
+    timeout=4 * 3600,
+)
 def scanbench() -> None:
     """The Mamba chunk scan alone, base against head, on one GPU: an engineering gauge, not a judged
     number. Both sides run the head's competition/scan_bench.py, with halo imported from each tree."""
@@ -257,5 +277,7 @@ def main(task: str = "show", points: str = "all") -> None:
         profile.remote()
     elif task == "scanbench":
         scanbench.remote()
+    elif task == "debug":
+        scanbench_debug.remote()
     else:
         measure.remote(task=task, points=points)
