@@ -104,6 +104,15 @@ def test_native_config_loads_through_halo_and_keeps_private_tests_out_of_the_dat
     cpu_config.write_text(yaml.safe_dump({**settings, "bf16": False, "use_cpu": True}))
     _, _, rollout, grpo, _, _ = parser.parse_yaml_file(str(cpu_config))
     assert rollout.prefetch_depth == 1 and grpo.loss_type == "dapo"
+    recovery = swarm_halo_config.prepare_activation_offload_config(cpu_config)
+    recovery_settings = yaml.safe_load(recovery.read_text())
+    checkpointing = recovery_settings.pop("gradient_checkpointing_kwargs")
+    assert checkpointing == {"offload": True, "use_reentrant": False}
+    original_settings = yaml.safe_load(cpu_config.read_text())
+    assert original_settings.pop("gradient_checkpointing_kwargs") == {"use_reentrant": False}
+    assert recovery_settings == original_settings
+    _, _, _, recovered_grpo, _, _ = parser.parse_yaml_file(str(recovery))
+    assert recovered_grpo.activation_checkpointing_kwargs == checkpointing
     with pytest.raises(ValueError, match="matching reference preflight"):
         swarm_halo_config.prepare_native_config(config, **{**options, "problems": [*ids[:3], "heldout"]})
     with pytest.raises(ValueError, match="reviewer budget"):

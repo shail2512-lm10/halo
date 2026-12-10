@@ -206,10 +206,11 @@ def _require_smoke_update(checkpoint):
 )
 def train(
     run_id, problems, calibration, data, preflight, steps, start_checkpoint, reviewer_tokens, mixture=None, resume=False,
-    stop_after_first=False, smoke_seconds=0, verify_resume=False, preflight_run_id="",
+    stop_after_first=False, smoke_seconds=0, verify_resume=False, preflight_run_id="", offload_checkpoint_activations=False,
 ):
     from competition.swarm_halo_config import (  # noqa: PLC0415 - native Halo image.
         _record_input,
+        prepare_activation_offload_config,
         prepare_native_config,
     )
 
@@ -233,6 +234,10 @@ def train(
     if mixture is not None:
         steps = mixture["optimizer_steps"]
     complete = _complete_steps(checkpoint_dir)
+    if offload_checkpoint_activations:
+        if not (mixture is not None and resume and complete):
+            raise ValueError("activation-offload recovery requires a complete checkpoint from the original mixed run")
+        config = prepare_activation_offload_config(config)
     restart = resume and checkpoint_dir.exists() and not complete
     if restart:
         interrupted = output / "interrupted" / uuid4().hex
@@ -283,6 +288,7 @@ def main(
     data: str = str(scratch / "data-pilot-screen"), preflight: str = str(scratch / "reference-pilot-screen/preflight.json"),
     mixture_file: str = "", resume: bool = False,
     stop_after_first: bool = False, smoke_seconds: int = 0, verify_resume: bool = False, preflight_run_id: str = "",
+    offload_checkpoint_activations: bool = False,
 ):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", run_id) or steps < 1:
         raise ValueError("use a simple private run ID and a positive number of updates")
@@ -294,6 +300,8 @@ def main(
         raise ValueError("stop after the first step only for a fresh two-update smoke run")
     if stop_after_first and verify_resume:
         raise ValueError("choose to stop after step one or verify resume in the same allocation")
+    if offload_checkpoint_activations and not (resume and mixture_file):
+        raise ValueError("activation-offload recovery requires --resume and the original mixture")
     if preflight_run_id and (not smoke_seconds or not re.fullmatch(r"[A-Za-z0-9_-]{1,50}", preflight_run_id)):
         raise ValueError("provide the pilot run ID only for its linked smoke allocation")
     if (
@@ -314,7 +322,7 @@ def main(
         training_seconds(mixture)
     trainer.remote(
         run_id, ids, Path(calibration_file).read_text(), data, preflight, steps, start_checkpoint, reviewer_tokens,
-        mixture, resume, stop_after_first, smoke_seconds, verify_resume, preflight_run_id,
+        mixture, resume, stop_after_first, smoke_seconds, verify_resume, preflight_run_id, offload_checkpoint_activations,
     )
 
 

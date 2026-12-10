@@ -35,6 +35,15 @@ def _json_lines(rows):
     return "".join(json.dumps(row, allow_nan=False, sort_keys=True) + "\n" for row in rows)
 
 
+def prepare_activation_offload_config(config):
+    """Keep the original run config and record a separate memory-only resume config."""
+    settings = yaml.safe_load(config.read_text())
+    settings["gradient_checkpointing_kwargs"]["offload"] = True
+    recovery_config = config.with_name("native-activation-offload.yaml")
+    _record_input(recovery_config, yaml.safe_dump(settings, sort_keys=True))
+    return recovery_config
+
+
 def prepare_native_config(
     config, *, data, preflight, calibration, output, model, problems, steps=2, reviewer_tokens=4096, mixture=None,
     sandbox_backend="daytona",
