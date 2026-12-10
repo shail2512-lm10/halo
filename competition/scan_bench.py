@@ -133,6 +133,7 @@ def _debug_x_residual() -> None:
         d = torch.randn(heads, generator=generator).cuda()
         hidden = hidden.requires_grad_(True)
         x, residual = fused.x_residual(hidden, dt_proc, d, chunk)
+        x_flat = x.reshape(batch, -1, heads, head_dim)
         grad = torch.autograd.grad(x.float().pow(2).sum() + residual.float().pow(2).sum(), hidden)[0]
 
         hidden_eager = hidden.detach().clone().requires_grad_(True)
@@ -144,9 +145,9 @@ def _debug_x_residual() -> None:
         x_eager = pad_to(hidden_eager * dt_proc[..., None])
         residual_eager = d[..., None] * pad_to(hidden_eager)
         grad_eager = torch.autograd.grad(x_eager.pow(2).sum() + residual_eager.pow(2).sum(), hidden_eager)[0]
-        term_x = 2 * x.reshape(batch, -1, heads, head_dim)[:, :valid_rows].detach() * dt_proc[..., None]
+        term_x = 2 * x_flat[:, :valid_rows].detach() * dt_proc[..., None]
         term_res = 2 * residual[:, :valid_rows].detach() * d[..., None]
-        print(f"[scan-bench] unit {valid_rows}: x fwd {(x - x_eager).abs().max().item():.2e}, residual fwd {(residual - residual_eager).abs().max().item():.2e}")  # noqa: T201
+        print(f"[scan-bench] unit {valid_rows}: x fwd {(x_flat - x_eager).abs().max().item():.2e}, residual fwd {(residual - residual_eager).abs().max().item():.2e}")  # noqa: T201
         kernel_diff = (grad - (term_x + term_res)).abs().max().item()
         print(f"[scan-bench] unit {valid_rows}: grad vs analytic terms {kernel_diff:.2e}, term_x max {term_x.abs().max().item():.3e}, term_res max {term_res.abs().max().item():.3e}")  # noqa: T201
         print(f"[scan-bench] unit {valid_rows}: grad vs eager {(grad - grad_eager).abs().max().item():.2e} ({(grad - grad_eager).abs().max().item() / max(grad_eager.abs().max().item(), 1.0):.2e} rel)")  # noqa: T201
