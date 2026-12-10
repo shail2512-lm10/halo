@@ -778,7 +778,9 @@ def warm_nemotron_scan_kernels(device: torch.device) -> None:
     generator = torch.Generator(device="cpu").manual_seed(0)
 
     def like(shape, dtype):
-        return torch.randn(shape, generator=generator, dtype=torch.float32, device=device).to(dtype)
+        # The generator is a CPU one, so the sample is drawn on CPU and moved; randn refuses a
+        # generator whose device differs from the tensor it fills.
+        return torch.randn(shape, generator=generator, dtype=torch.float32).to(device=device, dtype=dtype)
 
     for dt_dtype in (torch.float32, torch.bfloat16):
         hidden = like((batch, valid_rows, heads, head_dim), dt_dtype)
