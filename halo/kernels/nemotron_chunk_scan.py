@@ -1,25 +1,8 @@
-"""Fused elementwise regions of Nemotron-H's Mamba-2 chunk scan, as Triton kernels.
-
-The scan's contractions stay in cuBLAS: what the fused path replaces are the elementwise chains the
-plain path runs one kernel at a time, which at the row's sequence lengths are bound by launch and
-memory traffic rather than math. Four regions, each an autograd Function with a Triton forward
-and backward pair:
-
-- ``dt_chain``: ``dt + dt_bias`` → softplus → clamp → float, with ``A * dt`` padded into chunk
-  layout in the same pass. The plain path runs this chain in the activation's dtype; the kernel
-  computes it in float32, the accuracy the ``.float()`` at its end already intends.
-- ``x_residual``: ``x = pad(hidden).float() * dt`` and ``residual = D * pad(hidden).float()`` as
-  one pass over the hidden states that writes both straight into chunk layout, so the plain path's
-  float cast, pad and two products never materialize.
-- ``m_producer``: ``M = G * exp(segment_sum(A))`` straight from the cumsum, which upstream
-  materializes as the chunk-by-chunk decay matrix and multiplies into M — two [batch, chunk, l, s,
-  heads] tensors the scan reads and writes a pass at a time.
-- ``cast_pad_chunks``: B or C cast to float32 and padded into chunk layout, replacing the plain
-  path's cast and pad copies.
-
-``HALO_FUSED_SCAN=0`` runs every region eagerly on CUDA too, for a GPU where a kernel fails to
-build. Shapes are runtime arguments, not specializations: one binary per dtype serves every
-sequence length, and ``warm_nemotron_scan_kernels`` compiles those binaries before the first step.
+"""Nemotron-H's Mamba-2 chunk scan, with the elementwise regions around its cuBLAS contractions
+fused into Triton kernels: the clamped-softplus dt chain, the x/D-residual pass over the hidden
+states, the decay-matrix product M and the B/C cast-and-pad, each an autograd Function with a
+fused backward. ``HALO_FUSED_SCAN=0`` keeps the eager path everywhere; the CPU path is always
+eager, and ``warm_nemotron_scan_kernels`` compiles the binaries a step runs.
 """
 
 from __future__ import annotations
@@ -323,7 +306,12 @@ class _MProducer(torch.autograd.Function):
 
 
 def m_producer(g, a_cumsum, groups, heads_per_group, chunk_size):
-    """M = G * exp(segment_sum(A)) without materializing the decay matrix, from the cumsum alone."""
+    """M = G * exp(segment_sum(A)) without materializing the decay matrix, from the cumsum alone.
+
+    Upstream materializes the chunk-by-chunk decay matrix L, multiplies it into M and keeps both
+    for the backward — two [batch, chunk, l, s, heads] tensors the scan reads and writes a pass at
+    a time; the kernel writes M on and below the diagonal straight from the cumsum and G.
+    """
     if not g.is_cuda:
         raise ValueError("The fused chunk-scan regions run on CUDA; the eager path is the CPU reference.")
     g = g if g.is_contiguous() else g.contiguous()
@@ -435,7 +423,11 @@ class _DtChain(torch.autograd.Function):
         batch, valid_rows, heads = dt.shape
         grad_dt = grad_bias = grad_a = None
         if ctx.needs_input_grad[0] or ctx.needs_input_grad[1]:
+            # dt's processed form feeds both the hidden states' product and A's, so the gradient
+            # that reaches the clamped softplus carries both: the caller's and A's contribution.
             grad_out = grad_dt_proc.contiguous()
+            if grad_a_dt is not None:
+                grad_out = grad_out + grad_a_dt.contiguous() * a
             grad_t = torch.empty((batch, valid_rows, heads), dtype=torch.float32, device=dt.device)
             _dt_chain_bwd[(batch * valid_rows,)](
                 dt,
@@ -459,7 +451,11 @@ class _DtChain(torch.autograd.Function):
 
 
 def dt_chain(dt, dt_bias, a, dt_softplus, dt_limit, chunk_size):
-    """Processed ``dt`` and ``A * dt`` padded into chunk layout, in one pass over both."""
+    """Processed ``dt`` and ``A * dt`` padded into chunk layout, in one pass over both.
+
+    The plain path runs the clamped-softplus chain in the activation's dtype; the kernel computes
+    it in float32, the accuracy the ``.float()`` at its end already intends.
+    """
     if not dt.is_cuda:
         raise ValueError("The fused chunk-scan regions run on CUDA; the eager path is the CPU reference.")
     dt = dt if dt.is_contiguous() else dt.contiguous()
@@ -691,7 +687,12 @@ class _XResidual(torch.autograd.Function):
 
 
 def x_residual(hidden, dt_proc, d, chunk_size):
-    """``x`` and ``residual`` in chunk layout, so the eager path's cast, pad and products are gone."""
+    """``x`` and ``residual`` in chunk layout, so the eager path's cast, pad and products are gone.
+
+    One pass over the hidden states writes ``x = pad(hidden).float() * dt`` and the ``D`` residual
+    straight into the layout the contractions read; ``x`` chunked, ``residual`` flat as the tail
+    reads it.
+    """
     if not hidden.is_cuda:
         raise ValueError("The fused chunk-scan regions run on CUDA; the eager path is the CPU reference.")
     hidden = hidden if hidden.is_contiguous() else hidden.contiguous()
