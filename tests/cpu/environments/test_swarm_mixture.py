@@ -14,6 +14,7 @@ from competition.swarm_mixture import (
     schedule_problems,
     select_checkpoint,
     training_seconds,
+    verify_training_exposure,
 )
 
 
@@ -28,6 +29,26 @@ def _pilot():
         for family in FAMILIES
         for index in range(6)
     ]
+
+
+def test_finite_training_exposure_rejects_prefetch_head_repeat_and_dropped_tail(tmp_path):
+    dataset = tmp_path / "train.jsonl"
+    tasks = [f"group-{i}" for i in range(20)]
+    dataset.write_text("".join(json.dumps({"problem_id": problem}) + "\n" for problem in tasks))
+    for rank in range(4):
+        receipt = tmp_path / f"swarm-exposure-rank-{rank}.jsonl"
+        receipt.write_text("".join(
+            json.dumps({"step": step, "problem_id": tasks[offset + rank]}) + "\n"
+            for step, offset in enumerate((0, 0, 4, 8, 12), 1)
+        ))
+    with pytest.raises(ValueError, match="diverged.*step 2"):
+        verify_training_exposure(dataset, tmp_path, 5)
+    for rank in range(4):
+        receipt = tmp_path / f"swarm-exposure-rank-{rank}.jsonl"
+        with receipt.open("a") as stream:
+            for step, problem in enumerate(tasks[rank::4], 1):
+                stream.write(json.dumps({"step": step, "problem_id": problem}) + "\n")
+    verify_training_exposure(dataset, tmp_path, 5)
 
 
 def test_mixture_uses_valid_mixed_groups_per_minute_and_breaks_ties_by_family_order():

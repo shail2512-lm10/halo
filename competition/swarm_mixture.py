@@ -26,6 +26,25 @@ def mixed_group(teams):
     return len(teams) == TEAMS_PER_GROUP and all(map(_binary_score, teams)) and set(teams) == {0, 1}
 
 
+def verify_training_exposure(dataset, checkpoint_dir, completed_steps):
+    """Compare the latest recorded groups for each saved update with its frozen schedule."""
+    with dataset.open() as stream:
+        scheduled = [json.loads(line)["problem_id"] for line in stream]
+    by_rank = []
+    for rank in range(GROUPS_PER_STEP):
+        path = checkpoint_dir / f"swarm-exposure-rank-{rank}.jsonl"
+        with path.open() as stream:
+            rows = map(json.loads, stream)
+            by_rank.append({row["step"]: row["problem_id"] for row in rows})
+    for step in range(1, completed_steps + 1):
+        start = (step - 1) * GROUPS_PER_STEP
+        expected = Counter(scheduled[start:start + GROUPS_PER_STEP])
+        observed = Counter(rank.get(step) for rank in by_rank)
+        if observed != expected:
+            raise ValueError(f"Training exposure diverged from the frozen schedule at step {step}: "
+                             f"expected {dict(expected)}, observed {dict(observed)}")
+
+
 def freeze_mixture(pilot, *, preflight_seconds, optimizer_seconds_per_step=0):
     """Return the same block and budget for every ordering of the same pilot measurements."""
     if not math.isfinite(preflight_seconds) or not 0 <= preflight_seconds <= PREFLIGHT_SECONDS:

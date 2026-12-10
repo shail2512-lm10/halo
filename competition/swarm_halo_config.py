@@ -115,8 +115,12 @@ def prepare_native_config(
     }
     if mixture is not None:
         steps = mixture["optimizer_steps"]
+        # A cold prefetched step trains its own group and enqueues it again. The last scheduled group
+        # then stays pending at shutdown. Finite mixtures train the current batch synchronously.
+        prefetch = yaml.safe_load(config.read_text())["enable_prefetch"] if config.exists() else False
         settings.update(
-            shuffle_dataset=False, max_steps=steps, save_steps=len(mixture["block"]) // GROUPS_PER_STEP,
+            shuffle_dataset=False, enable_prefetch=prefetch, max_steps=steps,
+            save_steps=len(mixture["block"]) // GROUPS_PER_STEP,
             save_total_limit=None,
         )
         _record_input(inputs / "mixture.json", json.dumps(mixture, allow_nan=False, sort_keys=True) + "\n")

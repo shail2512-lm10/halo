@@ -16,7 +16,14 @@ from uuid import uuid4
 
 import modal
 
-from competition.swarm_mixture import FAMILIES, PREFLIGHT_SECONDS, TOTAL_SECONDS, mixed_group, training_seconds
+from competition.swarm_mixture import (
+    FAMILIES,
+    PREFLIGHT_SECONDS,
+    TOTAL_SECONDS,
+    mixed_group,
+    training_seconds,
+    verify_training_exposure,
+)
 from competition.swarm_modal import BASE, NATIVE_RUNS, REVISION, TEMPLATE, resolve_swarm_checkpoint
 
 app = modal.App("halo-native-swarm", include_source=False)
@@ -208,6 +215,8 @@ def train(
     run_id, problems, calibration, data, preflight, steps, start_checkpoint, reviewer_tokens, mixture=None, resume=False,
     stop_after_first=False, smoke_seconds=0, verify_resume=False, preflight_run_id="", offload_checkpoint_activations=False,
 ):
+    import yaml  # noqa: PLC0415 - native Halo image.
+
     from competition.swarm_halo_config import (  # noqa: PLC0415 - native Halo image.
         _record_input,
         prepare_activation_offload_config,
@@ -277,6 +286,8 @@ def train(
             if smoke_seconds:
                 _require_smoke_update(checkpoint)
             outcome = {"status": "finished", "planned_steps": steps, "saved_steps": _complete_steps(checkpoint_dir)}
+        if mixture is not None and not yaml.safe_load(config.read_text())["enable_prefetch"]:
+            verify_training_exposure(output / "inputs/train.jsonl", checkpoint_dir, max(outcome["saved_steps"]))
         (output / "outcome.json").write_text(json.dumps(outcome, sort_keys=True) + "\n")
     finally:
         volume.commit()

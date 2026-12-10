@@ -4,9 +4,10 @@ import argparse
 import json
 from pathlib import Path
 
-from competition.swarm_outside_models import OutsideModel, OutsideModels, load_models
+from competition.swarm_outside_models import OutsideModels, load_models
 
 PROVENANCE = Path(__file__).with_name("swarm_synthetic_provenance.json")
+OUTSIDE_MODELS = Path(__file__).with_name("swarm_provider_models.json")
 
 
 def _request(instruction, data, *, max_tokens, temperature, reasoning_effort):
@@ -21,7 +22,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--harder", action="store_true", help="Request the scheduling and reconciliation designs")
-    parser.add_argument("--outside-models", type=Path, help="JSON lists named author and synthesis_judge, in fallback order")
+    parser.add_argument(
+        "--outside-models", type=Path, default=OUTSIDE_MODELS,
+        help="JSON lists named author and synthesis_judge, in fallback order",
+    )
     args = parser.parse_args()
     if args.out.exists():
         parser.error("choose a new output file")
@@ -29,16 +33,8 @@ def main():
     if args.harder:
         config = config["harder_tasks"]
     settings = {name: config[name] for name in ("temperature", "reasoning_effort")}
-    if args.outside_models:
-        authors = load_models(args.outside_models, "author")
-        judges = load_models(args.outside_models, "synthesis_judge")
-    else:
-        author = OutsideModel("baseten", config["model"])
-        muse = OutsideModel("muse", "muse-spark-1.3")
-        nebius = OutsideModel("nebius", "meta-models/muse-spark-open")
-        baseten = OutsideModel("baseten", "meta-models/muse-spark-open")
-        authors = (author, muse, nebius)
-        judges = (muse, nebius, baseten, author)
+    authors = load_models(args.outside_models, "author")
+    judges = load_models(args.outside_models, "synthesis_judge")
     routes = OutsideModels(authors + judges)
     author, author_reply = routes.run(authors, _request(
         config["author_instruction"],
