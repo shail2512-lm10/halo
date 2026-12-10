@@ -161,6 +161,8 @@ def measure(task: str, points: str) -> None:
             ],
             env,
         )
+    elif task == "tail-log":
+        _run(["bash", "-c", "tail -n 80 /mnt/halo/reference/results/*/*/*/launch.log | tail -n 160"], env)
     else:
         raise SystemExit(f"unknown task: {task}")
     volume.commit()
