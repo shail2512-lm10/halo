@@ -85,7 +85,8 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
     heads_per_group = heads // groups
 
     pad_size = (chunk_size - length % chunk_size) % chunk_size
-    if fused_scan.enabled() and hidden_states.is_cuda:
+    use_fused = fused_scan.enabled() and hidden_states.is_cuda
+    if use_fused:
         # The fused regions' one-pass kernels replace the eager chains below: the same values, written
         # straight into the chunk layout the contractions read, without the casts, pads and products the
         # plain path materializes on the way. On CUDA only; the CPU path is the eager reference.
@@ -111,13 +112,17 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
         A = A.permute(0, 3, 1, 2)
     A_cumsum = torch.cumsum(A, dim=-1)
 
-    L = torch.exp(nemotron_modeling.segment_sum(A))
     G = torch.einsum("bclgn,bcsgn->bclsg", C, B)
     # The diagonal keeps the group axis and splits L's head axis per group, instead of materializing G once per
-    # head: the same products, one [b, c, l, s, heads] tensor fewer in the forward and in the backward.
-    L_groups = L.reshape(batch, groups, heads_per_group, chunks, chunk_size, chunk_size).permute(0, 3, 4, 5, 1, 2)
-    M = G[..., None] * L_groups
-    del G, L
+    # head: the same products, one [b, c, l, s, heads] tensor fewer in the forward and in the backward. The fused
+    # path carries the same layout one step further and never materializes the decay matrix either.
+    if use_fused:
+        M = fused_scan.m_producer(G, A_cumsum, groups, heads_per_group, chunk_size)
+    else:
+        L = torch.exp(nemotron_modeling.segment_sum(A))
+        L_groups = L.reshape(batch, groups, heads_per_group, chunks, chunk_size, chunk_size).permute(0, 3, 4, 5, 1, 2)
+        M = G[..., None] * L_groups
+        del G, L
     x_groups = x.reshape(batch, chunks, chunk_size, groups, heads_per_group, head_dim)
     y_diag = torch.einsum("bclsgq,bcsgqp->bclgqp", M, x_groups).reshape(batch, chunks, chunk_size, heads, head_dim)
     del M

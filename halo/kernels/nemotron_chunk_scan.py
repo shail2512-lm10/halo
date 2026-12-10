@@ -2,7 +2,7 @@
 
 The scan's contractions stay in cuBLAS: what the fused path replaces are the elementwise chains the
 plain path runs one kernel at a time, which at the row's sequence lengths are bound by launch and
-memory traffic rather than math. Three regions, each an autograd Function with a Triton forward
+memory traffic rather than math. Four regions, each an autograd Function with a Triton forward
 and backward pair:
 
 - ``dt_chain``: ``dt + dt_bias`` → softplus → clamp → float, with ``A * dt`` padded into chunk
@@ -11,6 +11,9 @@ and backward pair:
 - ``x_residual``: ``x = pad(hidden).float() * dt`` and ``residual = D * pad(hidden).float()`` as
   one pass over the hidden states that writes both straight into chunk layout, so the plain path's
   float cast, pad and two products never materialize.
+- ``m_producer``: ``M = G * exp(segment_sum(A))`` straight from the cumsum, which upstream
+  materializes as the chunk-by-chunk decay matrix and multiplies into M — two [batch, chunk, l, s,
+  heads] tensors the scan reads and writes a pass at a time.
 - ``cast_pad_chunks``: B or C cast to float32 and padded into chunk layout, replacing the plain
   path's cast and pad copies.
 
@@ -50,6 +53,282 @@ def chunk_pad(length: int, chunk_size: int) -> tuple[int, int]:
     """The chunk layout's padded length and chunk count for a sequence of ``length`` positions."""
     padded = length + (chunk_size - length % chunk_size) % chunk_size
     return padded, padded // chunk_size
+
+
+@triton.jit(do_not_specialize=["chunks", "groups", "heads_per_group", "chunk"])
+def _m_fwd(
+    g_ptr,
+    cumsum_ptr,
+    m_ptr,
+    chunks,
+    groups,
+    heads_per_group,
+    chunk,
+    stride_cb,
+    stride_ch,
+    stride_cc,
+    stride_cl,
+    BL: tl.constexpr,
+    BS: tl.constexpr,
+):
+    # One program per (batch chunk, group, tile) of the chunk-by-chunk decay matrix: upstream's
+    # segment_sum is exp(cumsum[l] - cumsum[s]) on and below the diagonal and zero above it, so the
+    # decay matrix never materializes and M is written straight from G and the cumsum.
+    pid = tl.program_id(0).to(tl.int64)
+    gi = pid % groups
+    batch_chunk = pid // groups
+    head_base = gi * heads_per_group
+    l_tiles = tl.cdiv(chunk, BL)
+    tile = tl.program_id(1)
+    ll = (tile // l_tiles) * BL + tl.arange(0, BL)
+    ss = (tile % l_tiles) * BS + tl.arange(0, BS)
+    lm = ll < chunk
+    sm = ss < chunk
+    tile_mask = lm[:, None] & sm[None, :]
+    g_tile = tl.load(g_ptr + ((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi, mask=tile_mask, other=0.0)
+    batch = batch_chunk // chunks
+    chunk_index = batch_chunk % chunks
+    cum_chunk_off = batch * stride_cb + chunk_index * stride_cc
+    diagonal = ss[None, :] <= ll[:, None]
+    for q in tl.range(0, heads_per_group):
+        head = head_base + q
+        cs_l = tl.load(cumsum_ptr + cum_chunk_off + head * stride_ch + ll * stride_cl, mask=lm, other=0.0)
+        cs_s = tl.load(cumsum_ptr + cum_chunk_off + head * stride_ch + ss * stride_cl, mask=sm, other=0.0)
+        factor = tl.where(diagonal, tl.exp(cs_l[:, None] - cs_s[None, :]), 0.0)
+        tl.store(
+            m_ptr + (((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi) * heads_per_group + q,
+            g_tile * factor,
+            mask=tile_mask,
+        )
+
+
+
+
+# The decay-matrix tiles: [chunk x chunk] per (batch, chunk, group), wide enough to keep the
+# head loop's loads coalesced and small enough for one program's registers.
+_ML = 32
+_MS = 32
+
+
+@triton.jit(do_not_specialize=["chunks", "groups", "heads_per_group", "chunk"])
+def _m_bwd_g(
+    grad_m_ptr,
+    cumsum_ptr,
+    grad_g_ptr,
+    chunks,
+    groups,
+    heads_per_group,
+    chunk,
+    stride_cb,
+    stride_ch,
+    stride_cc,
+    stride_cl,
+    BL: tl.constexpr,
+    BS: tl.constexpr,
+):
+    # G's gradient sums the heads of its group against the decay factor, which the cumsum
+    # recomputes: the same traversal as the forward, one pass over the gradient.
+    pid = tl.program_id(0).to(tl.int64)
+    gi = pid % groups
+    batch_chunk = pid // groups
+    head_base = gi * heads_per_group
+    l_tiles = tl.cdiv(chunk, BL)
+    tile = tl.program_id(1)
+    ll = (tile // l_tiles) * BL + tl.arange(0, BL)
+    ss = (tile % l_tiles) * BS + tl.arange(0, BS)
+    lm = ll < chunk
+    sm = ss < chunk
+    tile_mask = lm[:, None] & sm[None, :]
+    batch = batch_chunk // chunks
+    chunk_index = batch_chunk % chunks
+    cum_chunk_off = batch * stride_cb + chunk_index * stride_cc
+    diagonal = ss[None, :] <= ll[:, None]
+    grad_tile = tl.zeros((BL, BS), dtype=tl.float32)
+    for q in tl.range(0, heads_per_group):
+        head = head_base + q
+        cs_l = tl.load(cumsum_ptr + cum_chunk_off + head * stride_ch + ll * stride_cl, mask=lm, other=0.0)
+        cs_s = tl.load(cumsum_ptr + cum_chunk_off + head * stride_ch + ss * stride_cl, mask=sm, other=0.0)
+        factor = tl.where(diagonal, tl.exp(cs_l[:, None] - cs_s[None, :]), 0.0)
+        grad_m_tile = tl.load(
+            grad_m_ptr
+            + (((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi) * heads_per_group
+            + q,
+            mask=tile_mask,
+            other=0.0,
+        )
+        grad_tile += grad_m_tile * factor
+    tl.store(
+        grad_g_ptr + ((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi,
+        grad_tile,
+        mask=tile_mask,
+    )
+
+
+@triton.jit(do_not_specialize=["chunks", "groups", "heads_per_group", "chunk"])
+def _m_bwd_cs(
+    grad_m_ptr,
+    g_ptr,
+    cumsum_ptr,
+    out_ptr,
+    chunks,
+    groups,
+    heads_per_group,
+    chunk,
+    stride_cb,
+    stride_ch,
+    stride_cc,
+    stride_cl,
+    ROW: tl.constexpr,
+    BL: tl.constexpr,
+    BS: tl.constexpr,
+):
+    # The cumsum's gradient per (batch, head, chunk) position: each M[l, s] adds its X = grad * G *
+    # factor to row l and subtracts it from column s, as segment_sum[l, s] is cumsum[l] - cumsum[s].
+    # ROW sums X over s for every l; the column pass sums over l for every s. One program per
+    # (batch, chunk, head), both halves into a [rows, chunk] buffer the caller subtracts.
+    pid = tl.program_id(0).to(tl.int64)
+    head = pid % (groups * heads_per_group)
+    batch_chunk = pid // (groups * heads_per_group)
+    gi = head // heads_per_group
+    q = head % heads_per_group
+    batch = batch_chunk // chunks
+    chunk_index = batch_chunk % chunks
+    cum_chunk_off = batch * stride_cb + chunk_index * stride_cc + head * stride_ch
+    if ROW:
+        for l0 in tl.range(0, chunk, BL):
+            ll = l0 + tl.arange(0, BL)
+            lm = ll < chunk
+            cs_l = tl.load(cumsum_ptr + cum_chunk_off + ll * stride_cl, mask=lm, other=0.0)
+            row_sum = tl.zeros((BL,), dtype=tl.float32)
+            for s0 in tl.range(0, chunk, BS):
+                ss = s0 + tl.arange(0, BS)
+                sm = ss < chunk
+                tile_mask = lm[:, None] & sm[None, :]
+                cs_s = tl.load(cumsum_ptr + cum_chunk_off + ss * stride_cl, mask=sm, other=0.0)
+                factor = tl.where(ss[None, :] <= ll[:, None], tl.exp(cs_l[:, None] - cs_s[None, :]), 0.0)
+                grad_m_tile = tl.load(
+                    grad_m_ptr
+                    + (((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi) * heads_per_group
+                    + q,
+                    mask=tile_mask,
+                    other=0.0,
+                )
+                g_tile = tl.load(
+                    g_ptr + ((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi,
+                    mask=tile_mask,
+                    other=0.0,
+                )
+                row_sum += tl.sum(grad_m_tile * g_tile * factor, axis=1)
+            tl.store(out_ptr + pid * chunk + ll, row_sum, mask=lm)
+    else:
+        for s0 in tl.range(0, chunk, BS):
+            ss = s0 + tl.arange(0, BS)
+            sm = ss < chunk
+            cs_s = tl.load(cumsum_ptr + cum_chunk_off + ss * stride_cl, mask=sm, other=0.0)
+            col_sum = tl.zeros((BS,), dtype=tl.float32)
+            for l0 in tl.range(0, chunk, BL):
+                ll = l0 + tl.arange(0, BL)
+                lm = ll < chunk
+                tile_mask = lm[:, None] & sm[None, :]
+                cs_l = tl.load(cumsum_ptr + cum_chunk_off + ll * stride_cl, mask=lm, other=0.0)
+                factor = tl.where(ss[None, :] <= ll[:, None], tl.exp(cs_l[:, None] - cs_s[None, :]), 0.0)
+                grad_m_tile = tl.load(
+                    grad_m_ptr
+                    + (((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi) * heads_per_group
+                    + q,
+                    mask=tile_mask,
+                    other=0.0,
+                )
+                g_tile = tl.load(
+                    g_ptr + ((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi,
+                    mask=tile_mask,
+                    other=0.0,
+                )
+                col_sum += tl.sum(grad_m_tile * g_tile * factor, axis=0)
+            tl.store(out_ptr + pid * chunk + ss, col_sum, mask=sm)
+
+
+class _MProducer(torch.autograd.Function):
+    """``m_producer``'s forward and backward; the module docstring says what it replaces."""
+
+    @staticmethod
+    def forward(ctx, g, a_cumsum, groups, heads_per_group, chunk):
+        batch, chunks = g.shape[:2]
+        m = torch.empty((batch, chunks, chunk, chunk, groups, heads_per_group), dtype=torch.float32, device=g.device)
+        grid = (batch * chunks * groups, triton.cdiv(chunk, _ML) * triton.cdiv(chunk, _MS))
+        _m_fwd[grid](
+            g,
+            a_cumsum,
+            m,
+            chunks,
+            groups,
+            heads_per_group,
+            chunk,
+            a_cumsum.stride(0),
+            a_cumsum.stride(1),
+            a_cumsum.stride(2),
+            a_cumsum.stride(3),
+            BL=_ML,
+            BS=_MS,
+        )
+        ctx.save_for_backward(g, a_cumsum)
+        ctx.scan_dims = (chunks, groups, heads_per_group, chunk)
+        return m
+
+    @staticmethod
+    def backward(ctx, grad_m):
+        g, a_cumsum = ctx.saved_tensors
+        chunks, groups, heads_per_group, chunk = ctx.scan_dims
+        batch = g.shape[0]
+        grad_m = grad_m.contiguous()
+        tiles = triton.cdiv(chunk, _ML) * triton.cdiv(chunk, _MS)
+        strides = (a_cumsum.stride(0), a_cumsum.stride(1), a_cumsum.stride(2), a_cumsum.stride(3))
+        grad_g = None
+        if ctx.needs_input_grad[0]:
+            grad_g = torch.empty_like(g)
+            _m_bwd_g[(batch * chunks * groups, tiles)](
+                grad_m,
+                a_cumsum,
+                grad_g,
+                chunks,
+                groups,
+                heads_per_group,
+                chunk,
+                *strides,
+                BL=_ML,
+                BS=_MS,
+            )
+        grad_a_cumsum = None
+        if ctx.needs_input_grad[1]:
+            heads = groups * heads_per_group
+            row = torch.empty((batch * chunks * heads, chunk), dtype=torch.float32, device=g.device)
+            column = torch.empty((batch * chunks * heads, chunk), dtype=torch.float32, device=g.device)
+            for out, row_pass in ((row, True), (column, False)):
+                _m_bwd_cs[(batch * chunks * heads,)](
+                    grad_m,
+                    g,
+                    a_cumsum,
+                    out,
+                    chunks,
+                    groups,
+                    heads_per_group,
+                    chunk,
+                    *strides,
+                    ROW=row_pass,
+                    BL=_ML,
+                    BS=_MS,
+                )
+            grad_a_cumsum = (row - column).view(batch, chunks, heads, chunk).permute(0, 2, 1, 3)
+        return grad_g, grad_a_cumsum, None, None, None
+
+
+def m_producer(g, a_cumsum, groups, heads_per_group, chunk_size):
+    """M = G * exp(segment_sum(A)) without materializing the decay matrix, from the cumsum alone."""
+    if not g.is_cuda:
+        raise ValueError("The fused chunk-scan regions run on CUDA; the eager path is the CPU reference.")
+    g = g if g.is_contiguous() else g.contiguous()
+    a_cumsum = a_cumsum if a_cumsum.is_contiguous() else a_cumsum.contiguous()
+    return _MProducer.apply(g, a_cumsum, groups, heads_per_group, chunk_size)
 
 
 @triton.jit(do_not_specialize=["valid_rows", "padded_rows", "heads"])
@@ -564,5 +843,50 @@ def warm_nemotron_scan_kernels(device: torch.device) -> None:
             hidden.stride(2),
             BD=_BD,
             HB=_HB,
+        )
+    # The M producer and its backward run in float32 whatever the activations are, so one warm-up
+    # covers every dtype.
+    chunks, groups, heads_per_group = 1, 2, 2
+    a_cumsum = like((batch, groups * heads_per_group, chunks, chunk), torch.float32)
+    g = like((batch, chunks, chunk, chunk, groups), torch.float32)
+    with torch.no_grad():
+        m_producer(g, a_cumsum, groups, heads_per_group, chunk)
+    grad_m = torch.empty((batch, chunks, chunk, chunk, groups, heads_per_group), dtype=torch.float32, device=device)
+    grad_g = torch.empty_like(g)
+    tiles = triton.cdiv(chunk, _ML) * triton.cdiv(chunk, _MS)
+    _m_bwd_g[(batch * chunks * groups, tiles)](
+        grad_m,
+        a_cumsum,
+        grad_g,
+        chunks,
+        groups,
+        heads_per_group,
+        chunk,
+        a_cumsum.stride(0),
+        a_cumsum.stride(1),
+        a_cumsum.stride(2),
+        a_cumsum.stride(3),
+        BL=_ML,
+        BS=_MS,
+    )
+    heads = groups * heads_per_group
+    cs_rows = torch.empty((batch * chunks * heads, chunk), dtype=torch.float32, device=device)
+    for out, row_pass in ((cs_rows, True), (cs_rows, False)):
+        _m_bwd_cs[(batch * chunks * heads,)](
+            grad_m,
+            g,
+            a_cumsum,
+            out,
+            chunks,
+            groups,
+            heads_per_group,
+            chunk,
+            a_cumsum.stride(0),
+            a_cumsum.stride(1),
+            a_cumsum.stride(2),
+            a_cumsum.stride(3),
+            ROW=row_pass,
+            BL=_ML,
+            BS=_MS,
         )
     logger.info("Nemotron chunk-scan kernels warmed on %s", device)
