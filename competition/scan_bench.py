@@ -10,9 +10,13 @@ allocated:
 
     [scan-bench] single 8192: median 0.812 s/run, peak 5.2 GiB
     [scan-bench] packed 8192: median 0.834 s/run, peak 5.4 GiB
+
+`python scan_bench.py compiled` runs the same shapes under torch.compile, which fuses the elementwise
+chains the plain path runs one kernel at a time: the ceiling a hand-written kernel could reach.
 """
 
 import statistics
+import sys
 import time
 
 import torch
@@ -87,6 +91,10 @@ def _time_shape(length: int, packed: bool) -> tuple[float, float]:
 
 
 def main() -> None:
+    # `compiled` runs the same scan under torch.compile: Inductor fuses the elementwise chains into Triton
+    # kernels, the ceiling a hand-written kernel could reach, without touching halo/ itself.
+    if len(sys.argv) > 1 and sys.argv[1] == "compiled":
+        nemotron_h._grouped_chunk_scan = torch.compile(nemotron_h._grouped_chunk_scan, dynamic=False)
     print(f"[scan-bench] device: {torch.cuda.get_device_name(0)}")  # noqa: T201
     for length in LENGTHS:
         for packed in (False, True):

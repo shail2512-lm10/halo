@@ -212,10 +212,14 @@ def scanbench() -> None:
         env=env,
     )
     try:
-        for side, tree in (("base", BASE_CHECKOUT), ("head", CHECKOUT)):
+        for side, tree, extra in (
+            ("base", BASE_CHECKOUT, []),
+            ("head", CHECKOUT, []),
+            ("head-compiled", CHECKOUT, ["compiled"]),
+        ):
             print(f"[scan-bench] side: {side} ({tree})")  # noqa: T201
             subprocess.run(
-                ["python", f"{CHECKOUT}/competition/scan_bench.py"],
+                ["python", f"{CHECKOUT}/competition/scan_bench.py", *extra],
                 check=True,
                 cwd=tree,
                 env=env | {"PYTHONPATH": tree},
