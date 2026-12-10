@@ -144,7 +144,7 @@ def _debug_x_residual() -> None:
         x_eager = pad_to(hidden_eager * dt_proc[..., None])
         residual_eager = d[..., None] * pad_to(hidden_eager)
         grad_eager = torch.autograd.grad(x_eager.pow(2).sum() + residual_eager.pow(2).sum(), hidden_eager)[0]
-        term_x = 2 * x[:, :valid_rows].detach() * dt_proc[..., None]
+        term_x = 2 * x.reshape(batch, -1, heads, head_dim)[:, :valid_rows].detach() * dt_proc[..., None]
         term_res = 2 * residual[:, :valid_rows].detach() * d[..., None]
         print(f"[scan-bench] unit {valid_rows}: x fwd {(x - x_eager).abs().max().item():.2e}, residual fwd {(residual - residual_eager).abs().max().item():.2e}")  # noqa: T201
         kernel_diff = (grad - (term_x + term_res)).abs().max().item()
