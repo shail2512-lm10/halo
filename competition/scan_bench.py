@@ -133,9 +133,11 @@ def _debug_x_residual() -> None:
 
     hidden_eager = hidden.detach().clone().requires_grad_(True)
     padded_rows, _ = fused.chunk_pad(valid_rows, chunk)
-    padded = torch.cat([hidden_eager, torch.zeros(batch, padded_rows - valid_rows, heads, head_dim, device="cuda")], 1)
-    x_eager = padded * dt_proc[..., None]
-    residual_eager = d[..., None] * padded
+    pad_to = lambda t: torch.cat(  # noqa: E731  # upstream's pad_tensor_by_size, dim 1
+        [t, torch.zeros(batch, padded_rows - valid_rows, *t.shape[2:], device=t.device)], 1
+    )
+    x_eager = pad_to(hidden_eager * dt_proc[..., None])
+    residual_eager = d[..., None] * pad_to(hidden_eager)
     grad_eager = torch.autograd.grad(x_eager.pow(2).sum() + residual_eager.pow(2).sum(), hidden_eager)[0]
     print(  # noqa: T201
         f"[scan-bench] x_residual unit: grad max abs {(grad - grad_eager).abs().max().item():.2e} "
