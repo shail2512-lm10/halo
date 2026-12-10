@@ -79,10 +79,7 @@ def _dt_chain_fwd(
         dt = tl.load(dt_ptr + (batch * valid_rows + position) * heads + hh, mask=hm & valid, other=0.0).to(tl.float32)
         bias = tl.load(bias_ptr + hh, mask=hm, other=0.0).to(tl.float32)
         t = dt + bias
-        if SOFTPLUS:
-            s = tl.where(t > _SOFTPLUS_THRESHOLD, t, tl.log(1.0 + tl.exp(t)))
-        else:
-            s = t
+        s = tl.where(t > _SOFTPLUS_THRESHOLD, t, tl.log(1.0 + tl.exp(t))) if SOFTPLUS else t
         clamped = tl.minimum(tl.maximum(s, dt_min), dt_max)
         a = tl.load(a_ptr + hh, mask=hm, other=0.0).to(tl.float32)
         if valid:
@@ -244,7 +241,6 @@ def _x_residual_fwd(
 def _x_residual_bwd(
     grad_x_ptr,
     grad_residual_ptr,
-    hidden_ptr,
     dt_ptr,
     d_ptr,
     grad_hidden_ptr,
@@ -275,11 +271,6 @@ def _x_residual_bwd(
     grad_residual = tl.load(
         grad_residual_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=load_mask, other=0.0
     )
-    hidden = tl.load(
-        hidden_ptr + (batch * stride_hb + position * stride_hl) + hh[:, None] * stride_hh + dd[None, :],
-        mask=load_mask & valid,
-        other=0.0,
-    ).to(tl.float32)
     dt = tl.load(dt_ptr + (batch * valid_rows + position) * heads + hh, mask=hm & valid, other=0.0)
     d = tl.load(d_ptr + hh, mask=hm, other=0.0).to(tl.float32)
     grad_hidden = (grad_x * dt + grad_residual * d[:, None]).to(hidden_ptr.dtype.element_ty)
@@ -374,16 +365,12 @@ class _XResidual(torch.autograd.Function):
         hidden, dt_proc, d = ctx.saved_tensors
         batch, valid_rows, heads, head_dim = hidden.shape
         grad_x = grad_x.contiguous()
-        if grad_residual is None:
-            grad_residual = torch.zeros_like(grad_x)
-        else:
-            grad_residual = grad_residual.contiguous()
+        grad_residual = torch.zeros_like(grad_x) if grad_residual is None else grad_residual.contiguous()
         grad_hidden = torch.empty_like(hidden)
         grid = (batch * ctx.padded_rows, triton.cdiv(heads, _HB))
         _x_residual_bwd[grid](
             grad_x,
             grad_residual,
-            hidden,
             dt_proc,
             d,
             grad_hidden,
@@ -434,10 +421,8 @@ def x_residual(hidden, dt_proc, d, chunk_size):
     batch, valid_rows, heads, head_dim = hidden.shape
     x, residual = _XResidual.apply(hidden, dt_proc, d, chunk_size)
     padded_rows, chunks = chunk_pad(valid_rows, chunk_size)
-    return (
-        x.view(batch, chunks, chunk_size, heads, head_dim),
-        residual.view(batch, chunks, chunk_size, heads, head_dim),
-    )
+    # ``x`` chunked, as the contractions read it; ``residual`` flat, as the tail's add reads it.
+    return x.view(batch, chunks, chunk_size, heads, head_dim), residual
 
 
 @triton.jit(do_not_specialize=["valid_rows", "padded_rows", "trailing"])
@@ -549,7 +534,6 @@ def warm_nemotron_scan_kernels(device: torch.device) -> None:
         _x_residual_bwd[(batch * padded_rows, triton.cdiv(heads, _HB))](
             grad_x,
             grad_residual,
-            hidden,
             dt.to(torch.float32),
             d,
             grad_hidden,
