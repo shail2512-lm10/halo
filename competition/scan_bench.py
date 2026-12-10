@@ -91,10 +91,12 @@ def _time_shape(length: int, packed: bool) -> tuple[float, float]:
 
 
 def main() -> None:
-    # `compiled` runs the same scan under torch.compile: Inductor fuses the elementwise chains into Triton
-    # kernels, the ceiling a hand-written kernel could reach, without touching halo/ itself.
-    if len(sys.argv) > 1 and sys.argv[1] == "compiled":
-        nemotron_h._grouped_chunk_scan = torch.compile(nemotron_h._grouped_chunk_scan, dynamic=False)
+    # `compiled` / `compiled-dynamic` run the same scan under torch.compile: Inductor fuses the elementwise
+    # chains into Triton kernels, the ceiling a hand-written kernel could reach, without touching halo/.
+    # The dynamic form is the one production would run: a packed row's document batches vary in shape.
+    if len(sys.argv) > 1 and sys.argv[1].startswith("compiled"):
+        dynamic = sys.argv[1] == "compiled-dynamic"
+        nemotron_h._grouped_chunk_scan = torch.compile(nemotron_h._grouped_chunk_scan, dynamic=dynamic)
     print(f"[scan-bench] device: {torch.cuda.get_device_name(0)}")  # noqa: T201
     for length in LENGTHS:
         for packed in (False, True):

@@ -215,7 +215,7 @@ def scanbench() -> None:
         for side, tree, extra in (
             ("base", BASE_CHECKOUT, []),
             ("head", CHECKOUT, []),
-            ("head-compiled", CHECKOUT, ["compiled"]),
+            ("head-compiled", CHECKOUT, ["compiled-dynamic"]),
         ):
             print(f"[scan-bench] side: {side} ({tree})")  # noqa: T201
             subprocess.run(
