@@ -120,29 +120,36 @@ def _check_shape(length: int, packed: bool) -> None:
 
 
 def _debug_x_residual() -> None:
-    """The x/residual Function's backward alone, against the eager formula it replaces."""
-    batch, valid_rows, heads, head_dim, chunk = 1, 100, 8, 16, 32
-    generator = torch.Generator().manual_seed(7)
-    hidden = torch.randn(batch, valid_rows, heads, head_dim, generator=generator).cuda().requires_grad_(True)
-    dt_proc = torch.rand(batch, valid_rows, heads, generator=generator).cuda()
-    d = torch.randn(heads, generator=generator).cuda()
+    """The x/residual Function alone: forward values, and its gradient split into the two terms
+    the kernel computes (2x·dt from the x path, 2·residual·D from the residual path), against the
+    eager reference, for a shape that divides the chunk and one that pads."""
     from halo.kernels import nemotron_chunk_scan as fused
 
-    x, residual = fused.x_residual(hidden, dt_proc, d, chunk)
-    grad = torch.autograd.grad(x.float().pow(2).sum() + residual.float().pow(2).sum(), hidden)[0]
+    batch, heads, head_dim, chunk = 1, 8, 16, 32
+    generator = torch.Generator().manual_seed(7)
+    for valid_rows in (96, 100):
+        hidden = torch.randn(batch, valid_rows, heads, head_dim, generator=generator).cuda()
+        dt_proc = torch.rand(batch, valid_rows, heads, generator=generator).cuda()
+        d = torch.randn(heads, generator=generator).cuda()
+        hidden = hidden.requires_grad_(True)
+        x, residual = fused.x_residual(hidden, dt_proc, d, chunk)
+        grad = torch.autograd.grad(x.float().pow(2).sum() + residual.float().pow(2).sum(), hidden)[0]
 
-    hidden_eager = hidden.detach().clone().requires_grad_(True)
-    padded_rows, _ = fused.chunk_pad(valid_rows, chunk)
-    pad_to = lambda t: torch.cat(  # noqa: E731  # upstream's pad_tensor_by_size, dim 1
-        [t, torch.zeros(batch, padded_rows - valid_rows, *t.shape[2:], device=t.device)], 1
-    )
-    x_eager = pad_to(hidden_eager * dt_proc[..., None])
-    residual_eager = d[..., None] * pad_to(hidden_eager)
-    grad_eager = torch.autograd.grad(x_eager.pow(2).sum() + residual_eager.pow(2).sum(), hidden_eager)[0]
-    print(  # noqa: T201
-        f"[scan-bench] x_residual unit: grad max abs {(grad - grad_eager).abs().max().item():.2e} "
-        f"({(grad - grad_eager).abs().max().item() / max(grad_eager.abs().max().item(), 1.0):.2e} rel)"
-    )
+        hidden_eager = hidden.detach().clone().requires_grad_(True)
+        padded_rows, _ = fused.chunk_pad(valid_rows, chunk)
+
+        def pad_to(t):
+            return torch.cat([t, torch.zeros(batch, padded_rows - valid_rows, *t.shape[2:], device=t.device)], 1)
+
+        x_eager = pad_to(hidden_eager * dt_proc[..., None])
+        residual_eager = d[..., None] * pad_to(hidden_eager)
+        grad_eager = torch.autograd.grad(x_eager.pow(2).sum() + residual_eager.pow(2).sum(), hidden_eager)[0]
+        term_x = 2 * x[:, :valid_rows].detach() * dt_proc[..., None]
+        term_res = 2 * residual[:, :valid_rows].detach() * d[..., None]
+        print(f"[scan-bench] unit {valid_rows}: x fwd {(x - x_eager).abs().max().item():.2e}, residual fwd {(residual - residual_eager).abs().max().item():.2e}")  # noqa: T201
+        kernel_diff = (grad - (term_x + term_res)).abs().max().item()
+        print(f"[scan-bench] unit {valid_rows}: grad vs analytic terms {kernel_diff:.2e}, term_x max {term_x.abs().max().item():.3e}, term_res max {term_res.abs().max().item():.3e}")  # noqa: T201
+        print(f"[scan-bench] unit {valid_rows}: grad vs eager {(grad - grad_eager).abs().max().item():.2e} ({(grad - grad_eager).abs().max().item() / max(grad_eager.abs().max().item(), 1.0):.2e} rel)")  # noqa: T201
 
 
 def _debug_scan_grads() -> None:
