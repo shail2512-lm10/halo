@@ -149,6 +149,18 @@ def measure(task: str, points: str) -> None:
             env,
         )
         _run(["pytest", "-q", "-m", "cpu", "tests/cpu/conventions", "tests/cpu/models/test_nemotron_h_patches.py"], env)
+    elif task == "upstream":
+        _run(
+            [
+                "python",
+                "-c",
+                "import inspect; from transformers.models.nemotron_h import modeling_nemotron_h as m; "
+                "print(inspect.getsource(m.segment_sum)); "
+                "print(inspect.getsource(m.reshape_into_chunks)); "
+                "print(inspect.getsource(m.pad_tensor_by_size))",
+            ],
+            env,
+        )
     else:
         raise SystemExit(f"unknown task: {task}")
     volume.commit()
