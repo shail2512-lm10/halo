@@ -138,7 +138,14 @@ def measure(task: str, points: str) -> None:
         _run(kit + ["report", f"/mnt/halo/reference/results/{ROW}"], env)
     elif task == "tests":
         _run(
-            ["ruff", "check", "halo/models/families/nemotron_h.py", "competition/modal_opt.py", "competition/scan_bench.py"],
+            [
+                "ruff",
+                "check",
+                "halo/models/families/nemotron_h.py",
+                "halo/kernels/nemotron_chunk_scan.py",
+                "competition/modal_opt.py",
+                "competition/scan_bench.py",
+            ],
             env,
         )
         _run(["pytest", "-q", "-m", "cpu", "tests/cpu/conventions", "tests/cpu/models/test_nemotron_h_patches.py"], env)
@@ -212,14 +219,13 @@ def scanbench() -> None:
         env=env,
     )
     try:
-        for side, tree, extra in (
-            ("base", BASE_CHECKOUT, []),
-            ("head", CHECKOUT, []),
-            ("head-compiled", CHECKOUT, ["compiled-dynamic"]),
+        for side, tree in (
+            ("base", BASE_CHECKOUT),
+            ("head", CHECKOUT),
         ):
             print(f"[scan-bench] side: {side} ({tree})")  # noqa: T201
             subprocess.run(
-                ["python", f"{CHECKOUT}/competition/scan_bench.py", *extra],
+                ["python", f"{CHECKOUT}/competition/scan_bench.py"],
                 check=True,
                 cwd=tree,
                 env=env | {"PYTHONPATH": tree},

@@ -15,6 +15,7 @@ import transformers.models.nemotron_h_omni.modeling_nemotron_h_omni as omni_mode
 import transformers.models.radio.modeling_radio as radio_modeling
 from torch import nn
 
+from halo.kernels import nemotron_chunk_scan as fused_scan
 from halo.models.attention.tensor_memo import TensorMemo
 from halo.models.gradient_checkpointing import patch_layer_forward
 from halo.models.row_documents import row_documents
@@ -83,21 +84,31 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
     groups, state_size = B.shape[2:]
     heads_per_group = heads // groups
 
-    dt = dt + dt_bias.to(dt.dtype)
-    if dt_softplus:
-        dt = F.softplus(dt)
-    dt = torch.clamp(dt, min=dt_limit[0], max=dt_limit[1]).float()
+    if fused_scan.enabled() and hidden_states.is_cuda:
+        # The fused regions' one-pass kernels replace the eager chains below: the same values, written
+        # straight into the chunk layout the contractions read, without the casts, pads and products the
+        # plain path materializes on the way. On CUDA only; the CPU path is the eager reference.
+        dt, a_dt = fused_scan.dt_chain(dt, dt_bias, A, dt_softplus, dt_limit, chunk_size)
+        x, residual = fused_scan.x_residual(hidden_states, dt, D, chunk_size)
+        B, C = (fused_scan.cast_pad_chunks(tensor, chunk_size) for tensor in (B, C))
+        chunks = x.shape[1]
+        A = a_dt.reshape(batch, chunks, chunk_size, heads).permute(0, 3, 1, 2)
+    else:
+        dt = dt + dt_bias.to(dt.dtype)
+        if dt_softplus:
+            dt = F.softplus(dt)
+        dt = torch.clamp(dt, min=dt_limit[0], max=dt_limit[1]).float()
 
-    hidden_states = hidden_states.float()
-    pad_size = (chunk_size - length % chunk_size) % chunk_size
-    residual = D[..., None] * nemotron_modeling.pad_tensor_by_size(hidden_states, pad_size)
+        hidden_states = hidden_states.float()
+        pad_size = (chunk_size - length % chunk_size) % chunk_size
+        residual = D[..., None] * nemotron_modeling.pad_tensor_by_size(hidden_states, pad_size)
 
-    x, A, B, C = (
-        nemotron_modeling.reshape_into_chunks(tensor, pad_size, chunk_size)
-        for tensor in (hidden_states * dt[..., None], A.to(hidden_states.dtype) * dt, B.float(), C.float())
-    )
-    chunks = x.shape[1]
-    A = A.permute(0, 3, 1, 2)
+        x, A, B, C = (
+            nemotron_modeling.reshape_into_chunks(tensor, pad_size, chunk_size)
+            for tensor in (hidden_states * dt[..., None], A.to(hidden_states.dtype) * dt, B.float(), C.float())
+        )
+        chunks = x.shape[1]
+        A = A.permute(0, 3, 1, 2)
     A_cumsum = torch.cumsum(A, dim=-1)
 
     L = torch.exp(nemotron_modeling.segment_sum(A))
@@ -214,6 +225,25 @@ def _no_fused_scan(*_args, **_kwargs) -> None:
     return None
 
 
+# The fused scan regions' Triton binaries, compiled once at the first mixer forward: the first
+# forward of a run is its warm-up step, the same place the EP layer's small-token warmup compiles
+# the kernels a full dispatch runs. The latch leaves a non-CUDA forward alone, so a CPU run never
+# builds a GPU binary.
+_scan_kernels_warmed = False
+
+
+def _warm_scan_kernels(args, kwargs) -> None:
+    global _scan_kernels_warmed
+    if _scan_kernels_warmed:
+        return
+    hidden_states = args[0] if args else kwargs.get("hidden_states")
+    if hidden_states is None or not hidden_states.is_cuda:
+        return
+    _scan_kernels_warmed = True
+    if fused_scan.enabled():
+        fused_scan.warm_nemotron_scan_kernels(hidden_states.device)
+
+
 def _patch_mamba_mixer() -> None:
     mixer_cls = nemotron_modeling.NemotronHMamba2Mixer
     original_init, original_forward = mixer_cls.__init__, mixer_cls.forward
@@ -231,6 +261,7 @@ def _patch_mamba_mixer() -> None:
                 f"Nemotron-H's Mamba mixer reads conv1d.weight directly, so the {type(self.conv1d).__name__} on it "
                 f"would be bypassed. Leave conv1d out of lora_target_modules; in_proj and out_proj take adapters."
             )
+        _warm_scan_kernels(args, kwargs)
         return original_forward(self, *args, **kwargs)
 
     mixer_cls.__init__ = __init__

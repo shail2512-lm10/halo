@@ -15,6 +15,7 @@ allocated:
 chains the plain path runs one kernel at a time: the ceiling a hand-written kernel could reach.
 """
 
+import os
 import statistics
 import sys
 import time
@@ -90,6 +91,28 @@ def _time_shape(length: int, packed: bool) -> tuple[float, float]:
     return statistics.median(runs), torch.cuda.max_memory_allocated() / 2**30
 
 
+def _check_shape(length: int, packed: bool) -> None:
+    """The fused regions against the eager reference on the same tree: output and input grads. On the
+    base tree the flag selects nothing, so the two runs agree bit for bit; a diff there means noise."""
+    arguments = _arguments()
+    inputs = _inputs(length, packed)
+    tensors = _grad_tensors(inputs)
+    outputs, all_grads = [], []
+    for flag in ("1", "0"):
+        os.environ["HALO_FUSED_SCAN"] = flag
+        output = nemotron_h._document_chunk_scan(**inputs, **arguments)
+        all_grads.append(torch.autograd.grad(output.float().pow(2).sum(), tensors))
+        outputs.append(output.detach().clone())
+    os.environ.pop("HALO_FUSED_SCAN", None)
+    fused, eager = outputs
+    output_diff = (fused - eager).abs().max().item()
+    grad_diffs = [(a - b).abs().max().item() for a, b in zip(all_grads[0], all_grads[1], strict=True)]
+    print(  # noqa: T201
+        f"[scan-bench] {'packed' if packed else 'single'} {length} check: output max abs {output_diff:.2e}, "
+        f"grads max abs {max(grad_diffs):.2e}"
+    )
+
+
 def main() -> None:
     # `compiled` / `compiled-dynamic` run the same scan under torch.compile: Inductor fuses the elementwise
     # chains into Triton kernels, the ceiling a hand-written kernel could reach, without touching halo/.
@@ -100,6 +123,7 @@ def main() -> None:
     print(f"[scan-bench] device: {torch.cuda.get_device_name(0)}")  # noqa: T201
     for length in LENGTHS:
         for packed in (False, True):
+            _check_shape(length, packed)
             median, peak = _time_shape(length, packed)
             print(  # noqa: T201
                 f"[scan-bench] {'packed' if packed else 'single'} {length}: median {median:.3f} s/run, peak {peak:.1f} GiB"
