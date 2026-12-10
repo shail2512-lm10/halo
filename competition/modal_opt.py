@@ -166,7 +166,7 @@ def measure(task: str, points: str) -> None:
             [
                 "bash",
                 "-c",
-                "grep -a -B 5 -A 40 -m 1 'Traceback (most recent call last)' "
+                "grep -a -B 5 -A 90 -m 1 'Traceback (most recent call last)' "
                 "/mnt/halo/reference/results/nemotron-3.5-lightning-sft-ep8/8192x1/warm-up-head/launch.log",
             ],
             env,
