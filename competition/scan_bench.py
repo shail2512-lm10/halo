@@ -1,0 +1,88 @@
+"""Times Halo's Mamba-2 chunk scan at the Nemotron 3.5 Lightning release's widths: base against head.
+
+An engineering gauge, not a judged number: the reference row times the whole training step, this times
+``_document_chunk_scan`` alone, where the scan changes live. The scan is rank-local compute, so one GPU
+represents it. The widths are the release's own config.json, pinned verbatim in
+tests/common/nemotron_h_lightning_config.json: 64 heads x 64 head dim, state 128, 8 groups, chunk 128.
+
+One line per shape, median seconds over the timed runs after the warm-up, with the peak memory the scan
+allocated:
+
+    [scan-bench] single 8192: median 0.812 s/run, peak 5.2 GiB
+    [scan-bench] packed 8192: median 0.834 s/run, peak 5.4 GiB
+"""
+
+import statistics
+import time
+
+import torch
+
+from halo.models.families import nemotron_h
+
+HEADS, HEAD_DIM, STATE, GROUPS, CHUNK = 64, 64, 128, 8, 128
+LENGTHS = (1024, 2048, 4096, 8192, 16384, 32768)
+DOCUMENTS_PER_ROW = 8  # packed rows: equal documents, so every shape divides cleanly
+WARMUP, TIMED = 3, 10
+SEED = 1234
+
+
+def _inputs(length: int, packed: bool) -> dict:
+    generator = torch.Generator().manual_seed(SEED + length)
+    inputs = {
+        "hidden_states": torch.randn(1, length, HEADS, HEAD_DIM, generator=generator),
+        "dt": torch.randn(1, length, HEADS, generator=generator) - 3.0,
+        "B": torch.randn(1, length, GROUPS, STATE, generator=generator),
+        "C": torch.randn(1, length, GROUPS, STATE, generator=generator),
+    }
+    if packed:
+        per_document = length // DOCUMENTS_PER_ROW
+        inputs["seq_idx"] = torch.cat(
+            [torch.full((per_document,), index) for index in range(DOCUMENTS_PER_ROW)]
+        ).int().unsqueeze(0)
+    return {key: value.cuda().requires_grad_(True) for key, value in inputs.items()}
+
+
+def _arguments() -> dict:
+    return {
+        "A": -0.1 * torch.arange(1, HEADS + 1, dtype=torch.float32).cuda(),
+        "chunk_size": CHUNK,
+        "D": torch.linspace(0.5, 1.5, HEADS).cuda(),
+        "dt_bias": torch.linspace(-1.0, 1.0, HEADS).cuda(),
+        "initial_states": None,
+        "dt_softplus": True,
+        "dt_limit": (0.0, float("inf")),
+        "return_final_states": False,
+    }
+
+
+def _time_shape(length: int, packed: bool) -> tuple[float, float]:
+    """Median seconds per forward+backward, and the scan's peak allocated memory."""
+    arguments = _arguments()
+    inputs = _inputs(length, packed)
+    tensors = list(inputs.values())
+    for _ in range(WARMUP):
+        output = nemotron_h._document_chunk_scan(**inputs, **arguments)
+        torch.autograd.grad(output.float().pow(2).sum(), tensors)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    runs = []
+    for _ in range(TIMED):
+        torch.cuda.synchronize()
+        start = time.perf_counter()
+        output = nemotron_h._document_chunk_scan(**inputs, **arguments)
+        torch.autograd.grad(output.float().pow(2).sum(), tensors)
+        torch.cuda.synchronize()
+        runs.append(time.perf_counter() - start)
+    return statistics.median(runs), torch.cuda.max_memory_allocated() / 2**30
+
+
+def main() -> None:
+    print(f"[scan-bench] device: {torch.cuda.get_device_name(0)}")
+    for length in LENGTHS:
+        for packed in (False, True):
+            median, peak = _time_shape(length, packed)
+            print(f"[scan-bench] {'packed' if packed else 'single'} {length}: median {median:.3f} s/run, peak {peak:.1f} GiB")
+
+
+if __name__ == "__main__":
+    main()

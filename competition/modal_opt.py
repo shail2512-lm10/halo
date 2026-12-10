@@ -15,6 +15,8 @@ push the branch first):
 
     modal run competition/modal_opt.py --task show                 # the row, its launch counts
     modal run competition/modal_opt.py --task data                 # build the row's data once, on the volume
+    modal run competition/modal_opt.py --task tests                # ruff + CPU equivalence tests, on the clone
+    modal run competition/modal_opt.py --task scanbench             # the scan alone, base vs head, one GPU
     modal run competition/modal_opt.py --task run --points 8192x1  # one point, base vs head
     modal run competition/modal_opt.py --task run                   # the full row, more than an hour
     modal run competition/modal_opt.py --task report               # the result block
@@ -133,6 +135,12 @@ def measure(task: str, points: str) -> None:
         _run(kit + ["data", ROW], env)
     elif task == "report":
         _run(kit + ["report", f"/mnt/halo/reference/results/{ROW}"], env)
+    elif task == "tests":
+        _run(
+            ["ruff", "check", "halo/models/families/nemotron_h.py", "competition/modal_opt.py", "competition/scan_bench.py"],
+            env,
+        )
+        _run(["pytest", "-q", "-m", "cpu", "tests/cpu/conventions", "tests/cpu/models/test_nemotron_h_patches.py"], env)
     else:
         raise SystemExit(f"unknown task: {task}")
     volume.commit()
@@ -182,11 +190,49 @@ def profile() -> None:
     volume.commit()
 
 
+BASE_CHECKOUT = "/root/halo-base"
+
+
+@app.function(
+    image=image,
+    gpu="B200",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret"), modal.Secret.from_name("github-secret")],
+    timeout=4 * 3600,
+)
+def scanbench() -> None:
+    """The Mamba chunk scan alone, base against head, on one GPU: an engineering gauge, not a judged
+    number. Both sides run the head's competition/scan_bench.py, with halo imported from each tree."""
+    env = dict(os.environ) | {"PYTHONDONTWRITEBYTECODE": "1"}
+    _prepare(env)
+    subprocess.run(
+        ["git", "-C", CHECKOUT, "worktree", "add", "--quiet", "--force", BASE_CHECKOUT, BASE_COMMIT],
+        check=True,
+        env=env,
+    )
+    try:
+        for side, tree in (("base", BASE_CHECKOUT), ("head", CHECKOUT)):
+            print(f"[scan-bench] side: {side} ({tree})")
+            subprocess.run(
+                ["python", f"{CHECKOUT}/competition/scan_bench.py"],
+                check=True,
+                cwd=tree,
+                env=env | {"PYTHONPATH": tree},
+            )
+    finally:
+        subprocess.run(
+            ["git", "-C", CHECKOUT, "worktree", "remove", "--force", BASE_CHECKOUT], check=False, env=env
+        )
+    volume.commit()
+
+
 @app.local_entrypoint()
 def main(task: str = "show", points: str = "all") -> None:
     if task == "run":
         measure_run.remote(points=points)
     elif task == "profile":
         profile.remote()
+    elif task == "scanbench":
+        scanbench.remote()
     else:
         measure.remote(task=task, points=points)
