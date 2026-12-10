@@ -235,6 +235,8 @@ def x_decay(x, a_cumsum, chunk_size):
     """``x`` decayed by exp(cumsum's last - cumsum at the position), flat as the states contraction reads it."""
     if not x.is_cuda:
         raise ValueError("The fused chunk-scan regions run on CUDA; the eager path is the CPU reference.")
+    # The scan holds x in the chunked layout; the flat layout is the same memory, read in stride.
+    x = x.reshape(x.shape[0], -1, *x.shape[-2:])
     x = x if x.is_contiguous() else x.contiguous()
     a_cumsum = a_cumsum if a_cumsum.is_contiguous() else a_cumsum.contiguous()
     return _XDecay.apply(x, a_cumsum, chunk_size)

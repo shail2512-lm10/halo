@@ -105,6 +105,7 @@ def test_final_states_match(activations: torch.dtype, tolerance: float) -> None:
         raise AssertionError("a scan returning final states differs from the eager path")
 
 
+@gpu_test_main(exact_world_size=1)
 def run(ctx) -> dict:
     device = torch.device("cuda")
     checks = {}
