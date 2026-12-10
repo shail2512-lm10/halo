@@ -1,8 +1,8 @@
 """Nemotron-H's Mamba-2 chunk scan, with the elementwise regions around its cuBLAS contractions
-fused into Triton kernels: the clamped-softplus dt chain, the x/D-residual pass over the hidden
-states, the decay-matrix product M and the B/C cast-and-pad, each an autograd Function with a
-fused backward. ``HALO_FUSED_SCAN=0`` keeps the eager path everywhere; the CPU path is always
-eager, and ``warm_nemotron_scan_kernels`` compiles the binaries a step runs.
+fused into Triton kernels: the clamped-softplus dt chain, the x/D-residual pass, the decayed x, the
+decay-matrix product M, the B/C cast-and-pad and the unpadded output assembly, each an autograd
+Function with a fused backward. ``HALO_FUSED_SCAN=0`` keeps the eager path everywhere; the CPU path
+is always eager, and ``warm_nemotron_scan_kernels`` compiles the binaries a step runs.
 """
 
 from __future__ import annotations
@@ -91,6 +91,321 @@ def _m_fwd(
 # head loop's loads coalesced and small enough for one program's registers.
 _ML = 32
 _MS = 32
+
+
+@triton.jit(do_not_specialize=["padded_rows", "heads", "head_dim", "chunk"])
+def _x_decay_fwd(
+    x_ptr,
+    cumsum_ptr,
+    out_ptr,
+    padded_rows,
+    heads,
+    head_dim,
+    chunk,
+    stride_cb,
+    stride_ch,
+    stride_cc,
+    stride_cl,
+    BD: tl.constexpr,
+    HB: tl.constexpr,
+):
+    # One program per (batch, position, head block): the decay is exp(cumsum[chunk's last] - cumsum[position])
+    # per head, computed where the eager path materializes it as a small tensor and multiplies in another pass.
+    # A pad position's x is zero, so its decayed value is zero without a mask.
+    row = tl.program_id(0).to(tl.int64)
+    batch = row // padded_rows
+    position = row % padded_rows
+    chunk_index = position // chunk
+    last = chunk_index * chunk + chunk - 1
+    cum_batch = batch * stride_cb + chunk_index * stride_cc
+    hh = tl.program_id(1) * HB + tl.arange(0, HB)
+    hm = hh < heads
+    dd = tl.arange(0, BD)
+    dm = dd < head_dim
+    mask2d = hm[:, None] & dm[None, :]
+    cs_pos = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + position * stride_cl, mask=hm, other=0.0)
+    cs_last = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + last * stride_cl, mask=hm, other=0.0)
+    decay = tl.exp(cs_last - cs_pos)
+    x_tile = tl.load(x_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
+    tl.store(out_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], x_tile * decay[:, None], mask=mask2d)
+
+
+@triton.jit(do_not_specialize=["padded_rows", "heads", "head_dim", "chunk"])
+def _x_decay_bwd(
+    grad_out_ptr,
+    x_ptr,
+    cumsum_ptr,
+    grad_x_ptr,
+    grad_cs_rows_ptr,
+    padded_rows,
+    heads,
+    head_dim,
+    chunk,
+    stride_cb,
+    stride_ch,
+    stride_cc,
+    stride_cl,
+    BD: tl.constexpr,
+    HB: tl.constexpr,
+):
+    # x's gradient carries the decayed gradient back, and the cumsum's accumulates the per-head sum
+    # of the gradient against x, which the caller splits between each position and its chunk's last.
+    row = tl.program_id(0).to(tl.int64)
+    batch = row // padded_rows
+    position = row % padded_rows
+    chunk_index = position // chunk
+    last = chunk_index * chunk + chunk - 1
+    cum_batch = batch * stride_cb + chunk_index * stride_cc
+    hh = tl.program_id(1) * HB + tl.arange(0, HB)
+    hm = hh < heads
+    dd = tl.arange(0, BD)
+    dm = dd < head_dim
+    mask2d = hm[:, None] & dm[None, :]
+    cs_pos = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + position * stride_cl, mask=hm, other=0.0)
+    cs_last = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + last * stride_cl, mask=hm, other=0.0)
+    decay = tl.exp(cs_last - cs_pos)
+    grad_tile = tl.load(grad_out_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
+    x_tile = tl.load(x_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
+    tl.store(grad_x_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], grad_tile * decay[:, None], mask=mask2d)
+    tl.store(grad_cs_rows_ptr + row * heads + hh, tl.sum(grad_tile * x_tile * decay[:, None], axis=1), mask=hm)
+
+
+class _XDecay(torch.autograd.Function):
+    """``x_decay``'s forward and backward; the module docstring says what it replaces."""
+
+    @staticmethod
+    def forward(ctx, x, a_cumsum, chunk):
+        batch, padded_rows, heads, head_dim = x.shape
+        out = torch.empty_like(x)
+        grid = (batch * padded_rows, triton.cdiv(heads, _HB))
+        _x_decay_fwd[grid](
+            x,
+            a_cumsum,
+            out,
+            padded_rows,
+            heads,
+            head_dim,
+            chunk,
+            a_cumsum.stride(0),
+            a_cumsum.stride(1),
+            a_cumsum.stride(2),
+            a_cumsum.stride(3),
+            BD=_BD,
+            HB=_HB,
+        )
+        ctx.save_for_backward(x, a_cumsum)
+        ctx.chunk = chunk
+        return out
+
+    @staticmethod
+    def backward(ctx, grad_out):
+        x, a_cumsum = ctx.saved_tensors
+        chunk = ctx.chunk
+        batch, padded_rows, heads, head_dim = x.shape
+        grad_out = grad_out.contiguous()
+        grad_x = torch.empty_like(x)
+        grad_cs_rows = torch.empty((batch * padded_rows, heads), dtype=torch.float32, device=x.device)
+        grid = (batch * padded_rows, triton.cdiv(heads, _HB))
+        _x_decay_bwd[grid](
+            grad_out,
+            x,
+            a_cumsum,
+            grad_x,
+            grad_cs_rows,
+            padded_rows,
+            heads,
+            head_dim,
+            chunk,
+            a_cumsum.stride(0),
+            a_cumsum.stride(1),
+            a_cumsum.stride(2),
+            a_cumsum.stride(3),
+            BD=_BD,
+            HB=_HB,
+        )
+        # decay is exp(cumsum's last - cumsum at the position): each position's cumsum takes the
+        # gradient negated, and its chunk's last takes the same sum over every position added.
+        per_chunk = grad_cs_rows.view(batch, padded_rows // chunk, chunk, heads).sum(2)
+        grad_cs = -grad_cs_rows.view(batch, padded_rows // chunk, chunk, heads).permute(0, 3, 1, 2)
+        grad_cs[:, :, :, -1] += per_chunk.permute(0, 2, 1)
+        return grad_x, grad_cs, None
+
+
+def x_decay(x, a_cumsum, chunk_size):
+    """``x`` decayed by exp(cumsum's last - cumsum at the position), flat as the states contraction reads it."""
+    if not x.is_cuda:
+        raise ValueError("The fused chunk-scan regions run on CUDA; the eager path is the CPU reference.")
+    x = x if x.is_contiguous() else x.contiguous()
+    a_cumsum = a_cumsum if a_cumsum.is_contiguous() else a_cumsum.contiguous()
+    return _XDecay.apply(x, a_cumsum, chunk_size)
+
+
+@triton.jit(do_not_specialize=["valid_rows", "padded_rows", "heads", "head_dim", "chunk"])
+def _output_fwd(
+    y_diag_ptr,
+    y_off_ptr,
+    residual_ptr,
+    cumsum_ptr,
+    out_ptr,
+    valid_rows,
+    padded_rows,
+    heads,
+    head_dim,
+    chunk,
+    stride_cb,
+    stride_ch,
+    stride_cc,
+    stride_cl,
+    BD: tl.constexpr,
+    HB: tl.constexpr,
+):
+    # One program per unpadded (batch, position, head block): the diagonal and the states' offset
+    # contribution, the offset's exp(cumsum) factor and the residual, one store where the eager path
+    # runs an exp, a product, two adds and the unpadded slice.
+    row = tl.program_id(0).to(tl.int64)
+    position = row % valid_rows
+    cum_batch = row // valid_rows * stride_cb + position // chunk * stride_cc
+    hh = tl.program_id(1) * HB + tl.arange(0, HB)
+    hm = hh < heads
+    dd = tl.arange(0, BD)
+    dm = dd < head_dim
+    mask2d = hm[:, None] & dm[None, :]
+    cs = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + position * stride_cl, mask=hm, other=0.0)
+    y_diag = tl.load(y_diag_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
+    y_off = tl.load(y_off_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
+    residual = tl.load(residual_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
+    tl.store(
+        out_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :],
+        y_diag + y_off * tl.exp(cs)[:, None] + residual,
+        mask=mask2d,
+    )
+
+
+@triton.jit(do_not_specialize=["valid_rows", "padded_rows", "heads", "head_dim", "chunk"])
+def _output_bwd(
+    grad_out_ptr,
+    y_off_ptr,
+    cumsum_ptr,
+    grad_y_diag_ptr,
+    grad_y_off_ptr,
+    grad_residual_ptr,
+    grad_cs_rows_ptr,
+    valid_rows,
+    padded_rows,
+    heads,
+    head_dim,
+    chunk,
+    stride_cb,
+    stride_ch,
+    stride_cc,
+    stride_cl,
+    BD: tl.constexpr,
+    HB: tl.constexpr,
+):
+    # One program per padded (batch, position, head block): the unpadded gradient flows to the
+    # diagonal and the residual unchanged, to the offset contribution through exp(cumsum), and to
+    # the cumsum as the per-head sum against the offset contribution; a pad position takes zeros,
+    # the slice's own backward.
+    row = tl.program_id(0).to(tl.int64)
+    batch = row // padded_rows
+    position = row % padded_rows
+    valid = position < valid_rows
+    cum_batch = batch * stride_cb + position // chunk * stride_cc
+    hh = tl.program_id(1) * HB + tl.arange(0, HB)
+    hm = hh < heads
+    dd = tl.arange(0, BD)
+    dm = dd < head_dim
+    mask2d = hm[:, None] & dm[None, :]
+    grad = tl.load(
+        grad_out_ptr + (batch * valid_rows + position) * heads * head_dim + hh[:, None] * head_dim + dd[None, :],
+        mask=mask2d & valid,
+        other=0.0,
+    )
+    cs = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + position * stride_cl, mask=hm, other=0.0)
+    factor = tl.exp(cs)
+    y_off = tl.load(y_off_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
+    tl.store(grad_y_diag_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], grad, mask=mask2d)
+    tl.store(
+        grad_y_off_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], grad * factor[:, None], mask=mask2d
+    )
+    tl.store(grad_residual_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], grad, mask=mask2d)
+    tl.store(grad_cs_rows_ptr + row * heads + hh, tl.sum(grad * y_off * factor[:, None], axis=1), mask=hm)
+
+
+class _OutputAssembly(torch.autograd.Function):
+    """``output_assembly``'s forward and backward; the module docstring says what it replaces."""
+
+    @staticmethod
+    def forward(ctx, y_diag, y_off_raw, residual, a_cumsum, valid_rows, chunk):
+        batch, padded_rows, heads, head_dim = y_diag.shape
+        out = torch.empty((batch, valid_rows, heads, head_dim), dtype=torch.float32, device=y_diag.device)
+        grid = (batch * valid_rows, triton.cdiv(heads, _HB))
+        _output_fwd[grid](
+            y_diag,
+            y_off_raw,
+            residual,
+            a_cumsum,
+            out,
+            valid_rows,
+            padded_rows,
+            heads,
+            head_dim,
+            chunk,
+            a_cumsum.stride(0),
+            a_cumsum.stride(1),
+            a_cumsum.stride(2),
+            a_cumsum.stride(3),
+            BD=_BD,
+            HB=_HB,
+        )
+        ctx.save_for_backward(y_off_raw, a_cumsum)
+        ctx.assembly_dims = (valid_rows, padded_rows, heads, head_dim, chunk)
+        return out
+
+    @staticmethod
+    def backward(ctx, grad_out):
+        y_off_raw, a_cumsum = ctx.saved_tensors
+        valid_rows, padded_rows, heads, head_dim, chunk = ctx.assembly_dims
+        batch = y_off_raw.shape[0]
+        grad_out = grad_out.contiguous()
+        grad_y_diag = torch.empty((batch, padded_rows, heads, head_dim), dtype=torch.float32, device=y_off_raw.device)
+        grad_y_off = torch.empty_like(grad_y_diag)
+        grad_residual = torch.empty_like(grad_y_diag)
+        grad_cs_rows = torch.empty((batch * padded_rows, heads), dtype=torch.float32, device=y_off_raw.device)
+        grid = (batch * padded_rows, triton.cdiv(heads, _HB))
+        _output_bwd[grid](
+            grad_out,
+            y_off_raw,
+            a_cumsum,
+            grad_y_diag,
+            grad_y_off,
+            grad_residual,
+            grad_cs_rows,
+            valid_rows,
+            padded_rows,
+            heads,
+            head_dim,
+            chunk,
+            a_cumsum.stride(0),
+            a_cumsum.stride(1),
+            a_cumsum.stride(2),
+            a_cumsum.stride(3),
+            BD=_BD,
+            HB=_HB,
+        )
+        grad_cs = grad_cs_rows.view(batch, padded_rows // chunk, chunk, heads).permute(0, 3, 1, 2)
+        return grad_y_diag, grad_y_off, grad_residual, grad_cs, None, None
+
+
+def output_assembly(y_diag, y_off_raw, residual, a_cumsum, valid_rows, chunk_size):
+    """The scan's output, unpadded: the diagonal, the offset contribution times its decay, and the residual."""
+    if not y_diag.is_cuda:
+        raise ValueError("The fused chunk-scan regions run on CUDA; the eager path is the CPU reference.")
+    y_diag = y_diag.reshape(y_diag.shape[0], -1, *y_diag.shape[-2:]).contiguous()
+    y_off_raw = y_off_raw.reshape(y_off_raw.shape[0], -1, *y_off_raw.shape[-2:]).contiguous()
+    residual = residual if residual.is_contiguous() else residual.contiguous()
+    a_cumsum = a_cumsum if a_cumsum.is_contiguous() else a_cumsum.contiguous()
+    return _OutputAssembly.apply(y_diag, y_off_raw, residual, a_cumsum, valid_rows, chunk_size)
 
 
 @triton.jit(do_not_specialize=["chunks", "groups", "heads_per_group", "chunk"])
@@ -892,4 +1207,62 @@ def warm_nemotron_scan_kernels(device: torch.device) -> None:
             BL=_ML,
             BS=_MS,
         )
+    # The decayed x and the output assembly run in float32 on the chunk layout, like M's producer.
+    # valid_rows=5 with chunk=4 pads to 8, the same odd-length shape the scan's own paths exercise.
+    padded_warm, chunks_warm = chunk_pad(valid_rows, chunk)
+    a_cumsum_warm = torch.zeros((batch, groups * heads_per_group, chunks_warm, chunk), dtype=torch.float32, device=device)
+    x_warm = torch.empty((batch, padded_warm, groups * heads_per_group, head_dim), dtype=torch.float32, device=device)
+    with torch.no_grad():
+        x_decay(x_warm, a_cumsum_warm, chunk)
+        output_assembly(
+            x_warm,
+            x_warm,
+            x_warm,
+            a_cumsum_warm,
+            valid_rows,
+            chunk,
+        )
+    grad_x_warm = torch.empty_like(x_warm)
+    grad_cs_rows = torch.empty((batch * padded_warm, groups * heads_per_group), dtype=torch.float32, device=device)
+    _x_decay_bwd[(batch * padded_warm, triton.cdiv(groups * heads_per_group, _HB))](
+        x_warm,
+        x_warm,
+        a_cumsum_warm,
+        grad_x_warm,
+        grad_cs_rows,
+        padded_warm,
+        groups * heads_per_group,
+        head_dim,
+        chunk,
+        a_cumsum_warm.stride(0),
+        a_cumsum_warm.stride(1),
+        a_cumsum_warm.stride(2),
+        a_cumsum_warm.stride(3),
+        BD=_BD,
+        HB=_HB,
+    )
+    grad_y_warm = torch.empty_like(x_warm)
+    grad_out_warm = torch.empty(
+        (batch, valid_rows, groups * heads_per_group, head_dim), dtype=torch.float32, device=device
+    )
+    _output_bwd[(batch * padded_warm, triton.cdiv(groups * heads_per_group, _HB))](
+        grad_out_warm,
+        x_warm,
+        a_cumsum_warm,
+        grad_y_warm,
+        grad_y_warm,
+        grad_y_warm,
+        grad_cs_rows,
+        valid_rows,
+        padded_warm,
+        groups * heads_per_group,
+        head_dim,
+        chunk,
+        a_cumsum_warm.stride(0),
+        a_cumsum_warm.stride(1),
+        a_cumsum_warm.stride(2),
+        a_cumsum_warm.stride(3),
+        BD=_BD,
+        HB=_HB,
+    )
     logger.info("Nemotron chunk-scan kernels warmed on %s", device)

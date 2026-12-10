@@ -127,8 +127,12 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
     y_diag = torch.einsum("bclsgq,bcsgqp->bclgqp", M, x_groups).reshape(batch, chunks, chunk_size, heads, head_dim)
     del M
 
-    decay = torch.exp(A_cumsum[:, :, :, -1:] - A_cumsum).permute(0, 2, 3, 1)[..., None]
-    x_decay = (x * decay).reshape(batch, chunks, chunk_size, groups, heads_per_group, head_dim)
+    if use_fused:
+        x_decay = fused_scan.x_decay(x, A_cumsum, chunk_size)
+    else:
+        decay = torch.exp(A_cumsum[:, :, :, -1:] - A_cumsum).permute(0, 2, 3, 1)[..., None]
+        x_decay = x * decay
+    x_decay = x_decay.reshape(batch, chunks, chunk_size, groups, heads_per_group, head_dim)
     states = torch.einsum("bclgn,bclgqp->bcgqpn", B, x_decay).reshape(batch, chunks, heads, head_dim, state_size)
     del x_decay
 
@@ -143,10 +147,13 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
     states, final_state = new_states[:, :-1], new_states[:, -1]
 
     grouped_states = states.reshape(batch, chunks, groups, heads_per_group, head_dim, state_size)
-    y_off = (
+    y_off_raw = (
         torch.einsum("bclgn,bcgqpn->bclgqp", C, grouped_states).reshape(batch, chunks, chunk_size, heads, head_dim)
-        * torch.exp(A_cumsum).permute(0, 2, 3, 1)[..., None]
     )
+    if use_fused:
+        # The assembly's kernel writes the unpadded output directly, so the slice is gone with it.
+        return fused_scan.output_assembly(y_diag, y_off_raw, residual, A_cumsum, length, chunk_size), final_state
+    y_off = y_off_raw * torch.exp(A_cumsum).permute(0, 2, 3, 1)[..., None]
 
     output = (y_diag + y_off).reshape(batch, -1, heads, head_dim) + residual
     return (output[:, :length] if pad_size > 0 else output), final_state
