@@ -230,6 +230,21 @@ BASE_CHECKOUT = "/root/halo-base"
     secrets=[modal.Secret.from_name("huggingface-secret"), modal.Secret.from_name("github-secret")],
     timeout=4 * 3600,
 )
+def gputest() -> None:
+    """The fused scan's GPU test, one rank, the manifest's own launcher."""
+    env = dict(os.environ) | {"PYTHONPATH": CHECKOUT, "PYTHONDONTWRITEBYTECODE": "1"}
+    _prepare(env)
+    _run(["torchrun", "--nproc_per_node=1", f"{CHECKOUT}/tests/gpu/kernels/test_nemotron_scan_fusion.py"], env)
+    volume.commit()
+
+
+@app.function(
+    image=image,
+    gpu="B200",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret"), modal.Secret.from_name("github-secret")],
+    timeout=4 * 3600,
+)
 def scanbench_debug() -> None:
     """The bench's debug mode on the head tree alone: the fused regions' backwards split apart."""
     env = dict(os.environ) | {"PYTHONDONTWRITEBYTECODE": "1"}
@@ -289,5 +304,7 @@ def main(task: str = "show", points: str = "all") -> None:
         scanbench.remote()
     elif task == "debug":
         scanbench_debug.remote()
+    elif task == "gputest":
+        gputest.remote()
     else:
         measure.remote(task=task, points=points)
