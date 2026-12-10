@@ -162,7 +162,15 @@ def measure(task: str, points: str) -> None:
             env,
         )
     elif task == "tail-log":
-        _run(["bash", "-c", "tail -n 80 /mnt/halo/reference/results/*/*/*/launch.log | tail -n 160"], env)
+        _run(
+            [
+                "bash",
+                "-c",
+                "grep -a -B 5 -A 40 -m 1 'Traceback (most recent call last)' "
+                "/mnt/halo/reference/results/nemotron-3.5-lightning-sft-ep8/8192x1/warm-up-head/launch.log",
+            ],
+            env,
+        )
     else:
         raise SystemExit(f"unknown task: {task}")
     volume.commit()
