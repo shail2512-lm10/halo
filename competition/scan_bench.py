@@ -77,11 +77,13 @@ def _time_shape(length: int, packed: bool) -> tuple[float, float]:
 
 
 def main() -> None:
-    print(f"[scan-bench] device: {torch.cuda.get_device_name(0)}")
+    print(f"[scan-bench] device: {torch.cuda.get_device_name(0)}")  # noqa: T201
     for length in LENGTHS:
         for packed in (False, True):
             median, peak = _time_shape(length, packed)
-            print(f"[scan-bench] {'packed' if packed else 'single'} {length}: median {median:.3f} s/run, peak {peak:.1f} GiB")
+            print(  # noqa: T201
+                f"[scan-bench] {'packed' if packed else 'single'} {length}: median {median:.3f} s/run, peak {peak:.1f} GiB"
+            )
 
 
 if __name__ == "__main__":

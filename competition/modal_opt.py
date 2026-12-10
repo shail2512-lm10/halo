@@ -105,8 +105,9 @@ def _raise_ephemeral_port_range() -> None:
     it stays inside this container's network namespace."""
     with open("/proc/sys/net/ipv4/ip_local_port_range", "w") as handle:
         handle.write("32768 60999")
-    if open("/proc/sys/net/ipv4/ip_local_port_range").read().split()[0] != "32768":
-        raise SystemExit("the container's net.ipv4.ip_local_port_range did not move to 32768")
+    with open("/proc/sys/net/ipv4/ip_local_port_range") as handle:
+        if handle.read().split()[0] != "32768":
+            raise SystemExit("the container's net.ipv4.ip_local_port_range did not move to 32768")
 
 
 @app.function(
@@ -212,7 +213,7 @@ def scanbench() -> None:
     )
     try:
         for side, tree in (("base", BASE_CHECKOUT), ("head", CHECKOUT)):
-            print(f"[scan-bench] side: {side} ({tree})")
+            print(f"[scan-bench] side: {side} ({tree})")  # noqa: T201
             subprocess.run(
                 ["python", f"{CHECKOUT}/competition/scan_bench.py"],
                 check=True,
