@@ -36,10 +36,20 @@ def _inputs(length: int, packed: bool) -> dict:
     }
     if packed:
         per_document = length // DOCUMENTS_PER_ROW
-        inputs["seq_idx"] = torch.cat(
-            [torch.full((per_document,), index) for index in range(DOCUMENTS_PER_ROW)]
-        ).int().unsqueeze(0)
-    return {key: value.cuda().requires_grad_(True) for key, value in inputs.items()}
+        inputs["seq_idx"] = (
+            torch.cat([torch.full((per_document,), index) for index in range(DOCUMENTS_PER_ROW)])
+            .int()
+            .unsqueeze(0)
+        )
+    return {key: value.cuda() for key, value in inputs.items()}
+
+
+def _grad_tensors(inputs: dict) -> list[torch.Tensor]:
+    """Only the float inputs take gradients; seq_idx is indices."""
+    for value in inputs.values():
+        if value.is_floating_point():
+            value.requires_grad_(True)
+    return [value for value in inputs.values() if value.requires_grad]
 
 
 def _arguments() -> dict:
@@ -59,7 +69,7 @@ def _time_shape(length: int, packed: bool) -> tuple[float, float]:
     """Median seconds per forward+backward, and the scan's peak allocated memory."""
     arguments = _arguments()
     inputs = _inputs(length, packed)
-    tensors = list(inputs.values())
+    tensors = _grad_tensors(inputs)
     for _ in range(WARMUP):
         output = nemotron_h._document_chunk_scan(**inputs, **arguments)
         torch.autograd.grad(output.float().pow(2).sum(), tensors)
