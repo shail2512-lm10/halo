@@ -548,7 +548,7 @@ def _x_residual_bwd(
     )
     dt = tl.load(dt_ptr + (batch * valid_rows + position) * heads + hh, mask=hm & valid, other=0.0)
     d = tl.load(d_ptr + hh, mask=hm, other=0.0).to(tl.float32)
-    grad_hidden = (grad_x * dt + grad_residual * d[:, None]).to(grad_hidden_ptr.dtype.element_ty)
+    grad_hidden = (grad_x * dt[:, None] + grad_residual * d[:, None]).to(grad_hidden_ptr.dtype.element_ty)
     tl.store(
         grad_hidden_ptr + (batch * stride_hb + position * stride_hl) + hh[:, None] * stride_hh + dd[None, :],
         grad_hidden,
