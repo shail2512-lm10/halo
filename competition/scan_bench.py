@@ -222,7 +222,7 @@ def _debug_state_block() -> None:
 def _debug_profile() -> None:
     """The fused scan's op breakdown under the torch profiler: what each remaining kernel family
     costs at a mid and a long shape, so a next region targets the fattest eager leftover, not a guess.
-    CPU ops are recorded without stacks; the op's self CUDA time is what its kernels spend."""
+    Shapes are recorded, so a copy row names the tensor it moves. CPU ops without stacks."""
     from torch.profiler import ProfilerActivity, profile
 
     arguments = _arguments()
@@ -233,14 +233,16 @@ def _debug_profile() -> None:
             output = nemotron_h._document_chunk_scan(**inputs, **arguments)
             torch.autograd.grad(output.float().pow(2).sum(), tensors)
         torch.cuda.synchronize()
-        with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+        with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], record_shapes=True) as prof:
             for _ in range(TIMED):
                 output = nemotron_h._document_chunk_scan(**inputs, **arguments)
                 torch.autograd.grad(output.float().pow(2).sum(), tensors)
             torch.cuda.synchronize()
-        table = prof.key_averages().table(sort_by="self_cuda_time_total", row_limit=25, max_name_column_width=90)
+        table = prof.key_averages(group_by_input_shape=True).table(
+            sort_by="self_cuda_time_total", row_limit=30, max_name_column_width=70
+        )
         for row in table.splitlines():
-            if "aten::" in row or "void " in row or "nccl" in row or "Self CPU" in row or "Self CUDA" in row:
+            if "aten::" in row or "void " in row or "triton" in row or "_" in row or "Self CUDA" in row:
                 print(f"[scan-bench] profile {length}: {row.strip()}")  # noqa: T201
 
 
