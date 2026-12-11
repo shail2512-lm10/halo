@@ -1,0 +1,53 @@
+{
+  "block": [
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "service",
+    "scientific"
+  ],
+  "blocks": 1,
+  "extra_families": [
+    "service",
+    "scientific"
+  ],
+  "optimizer_steps": 5,
+  "priority_problems": [
+    "authored:cabinet-rotate-stock",
+    "authored:calendar-cutoff",
+    "authored:confirm-tree-delivery",
+    "authored:consolidate-demo-spaces",
+    "authored:drain-field-equilibrium",
+    "authored:reactor-sequenced-dose",
+    "authored:wavefront-path-delay",
+    "authored:silo-smoothed-peak",
+    "authored:fountain-valves",
+    "authored:garden-zone",
+    "authored:kiln-alarm",
+    "authored:fuel-calibration-total",
+    "authored:grocer-expensive-items",
+    "authored:inspection-faults",
+    "authored:gallery-wall-spans",
+    "authored:marquee-fold-indices",
+    "codeforces:1030C",
+    "authored:book-festival-map",
+    "authored:coastal-phase-codes",
+    "authored:fabric-offcut-inserts"
+  ],
+  "run_seconds": 10800
+}
