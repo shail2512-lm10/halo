@@ -179,10 +179,57 @@ def measure(task: str, points: str) -> None:
 
 @app.function(
     image=image,
+    cpu=2,
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret"), modal.Secret.from_name("github-secret")],
+    timeout=900,
+)
+def manifest_check() -> None:
+    """submission.yaml parses and holds exactly the template's keys with matching value types.
+    The template is the competition branch tip's copy, fetched into the clone."""
+    env = dict(os.environ) | {"PYTHONDONTWRITEBYTECODE": "1"}
+    _prepare(env)
+    subprocess.run(
+        ["git", "-C", CHECKOUT, "fetch", "--quiet", "https://github.com/whitecircle/halo.git", "competition"],
+        check=True,
+        env=env,
+    )
+    check = (
+        "import subprocess, yaml\n"
+        "cur = yaml.safe_load(open('competition/submission.yaml'))\n"
+        "tpl = yaml.safe_load(subprocess.check_output(\n"
+        "    ['git', 'show', 'FETCH_HEAD:competition/submission.yaml'], text=True))\n"
+        "assert cur['schema'] == tpl['schema']\n"
+        "assert set(cur) == set(tpl), sorted(set(cur) ^ set(tpl))\n"
+        "for key in ('run', 'result', 'optimization', 'finetune', 'partner'):\n"
+        "    assert set(cur[key]) == set(tpl[key]), (key, sorted(set(cur[key]) ^ set(tpl[key])))\n"
+        "for key, want in tpl.items():\n"
+        "    if want is None or isinstance(want, dict):\n"
+        "        continue\n"
+        "    got = cur[key]\n"
+        "    assert isinstance(got, type(want)) or (want == [] and isinstance(got, list)), (key, got)\n"
+        "assert all(isinstance(v, str) for v in cur['extra'].values()), cur['extra']\n"
+        "for key in ('command', 'config', 'hardware'):\n"
+        "    assert isinstance(cur['run'][key], str), key\n"
+        "assert isinstance(cur['run']['gpus'], int) and isinstance(cur['run']['minutes'], (int, float))\n"
+        "for key in ('baseline', 'value', 'repeats', 'seed'):\n"
+        "    assert isinstance(cur['result'][key], (int, float)), key\n"
+        "for p in cur['result']['points']:\n"
+        "    assert set(p) == {'label', 'baseline', 'value'} and isinstance(p['label'], str), p\n"
+        "    assert isinstance(p['baseline'], (int, float)) and isinstance(p['value'], (int, float)), p\n"
+        "assert isinstance(cur['result']['points'], list) and cur['result']['points']\n"
+        "assert cur['final_review'] is False or cur['final_review'] is True\n"
+        "print('manifest ok: keys and types match the tip template')  # noqa: T201\n"
+    )
+    subprocess.run(["python", "-c", check], check=True, cwd=CHECKOUT, env=env)
+
+
+@app.function(
+    image=image,
     gpu="B200:8",
     volumes={"/mnt/halo": volume},
     secrets=[modal.Secret.from_name("huggingface-secret"), modal.Secret.from_name("github-secret")],
-    timeout=12 * 3600,
+    timeout=4 * 3600,
 )
 def measure_run(points: str) -> None:
     """The row itself, base against head. PYTHONPATH puts the clone's halo ahead of the image's.
@@ -343,5 +390,7 @@ def main(task: str = "show", points: str = "all") -> None:
         gputest.remote()
     elif task == "measurepoint":
         measure_point.remote(point=points)
+    elif task == "manifestcheck":
+        manifest_check.remote()
     else:
         measure.remote(task=task, points=points)
