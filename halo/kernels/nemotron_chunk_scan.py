@@ -1217,7 +1217,9 @@ class _StateRecurrence(torch.autograd.Function):
         grad_out = grad_out.contiguous()
         grad_final = grad_final if grad_final.is_contiguous() else grad_final.contiguous()
         grad_states = torch.empty_like(out)
-        grad_prev = torch.empty_like(grad_final)
+        # The previous state is [batch, 1, heads, p, n]: the same flat layout the kernel writes, with
+        # the gradient shaped like the input it answers.
+        grad_prev = torch.empty((grad_final.shape[0], 1, *grad_final.shape[1:]), dtype=grad_final.dtype, device=grad_final.device)
         grad_a_rows = torch.empty((batch * heads * tiles, chunks), dtype=torch.float32, device=out.device)
         grid = (batch * heads * tiles,)
         _state_bwd[grid](
