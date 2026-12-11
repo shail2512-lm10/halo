@@ -1,9 +1,8 @@
-"""Nemotron-H's Mamba-2 chunk scan, with the elementwise regions around its cuBLAS contractions
-fused into Triton kernels: the clamped-softplus dt chain, the x/D-residual pass, the decayed x, the
-decay-matrix product M, the inter-chunk state recurrence, the B/C cast-and-pad and the unpadded
-output assembly, each an autograd Function with a fused backward. ``HALO_FUSED_SCAN=0`` keeps the
-eager path everywhere; the CPU path is always eager, and ``warm_nemotron_scan_kernels`` compiles the
-binaries a step runs.
+"""Nemotron-H's Mamba-2 chunk scan, with the regions around its cuBLAS contractions fused into
+Triton kernels: the clamped-softplus dt chain, the x/D-residual pass, the decayed x, the decay-matrix
+product M, the inter-chunk state recurrence, the B/C cast-and-pad and the unpadded output assembly,
+each an autograd Function with a fused backward. ``HALO_FUSED_SCAN=0`` keeps the eager path
+everywhere; the CPU path is always eager, and ``warm_nemotron_scan_kernels`` compiles the binaries.
 """
 
 from __future__ import annotations
