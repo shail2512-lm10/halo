@@ -1,8 +1,9 @@
 """Nemotron-H's Mamba-2 chunk scan, with the elementwise regions around its cuBLAS contractions
 fused into Triton kernels: the clamped-softplus dt chain, the x/D-residual pass, the decayed x, the
-decay-matrix product M, the B/C cast-and-pad and the unpadded output assembly, each an autograd
-Function with a fused backward. ``HALO_FUSED_SCAN=0`` keeps the eager path everywhere; the CPU path
-is always eager, and ``warm_nemotron_scan_kernels`` compiles the binaries a step runs.
+decay-matrix product M, the inter-chunk state recurrence, the B/C cast-and-pad and the unpadded
+output assembly, each an autograd Function with a fused backward. ``HALO_FUSED_SCAN=0`` keeps the
+eager path everywhere; the CPU path is always eager, and ``warm_nemotron_scan_kernels`` compiles the
+binaries a step runs.
 """
 
 from __future__ import annotations
@@ -1090,6 +1091,167 @@ def cast_pad_chunks(src, chunk_size):
     return out.view(batch, chunks, chunk_size, *src.shape[2:])
 
 
+# The state recurrence's tile over one head's flattened [head_dim, state] plane.
+_SPN = 1024
+
+
+@triton.jit(do_not_specialize=["chunks", "heads", "pn"])
+def _state_fwd(
+    a_ptr,
+    prev_ptr,
+    states_ptr,
+    out_ptr,
+    final_ptr,
+    chunks,
+    heads,
+    pn,
+    stride_ab,
+    stride_ah,
+    stride_ak,
+    SPN: tl.constexpr,
+):
+    # One program per (batch, head, tile) of the state plane, walking the chunks once: the segment-sum
+    # path's exp of the (chunks+1)^2 decay matrix contracts every chunk pair, while the states satisfy
+    # the linear recurrence new[k] = exp(a_last[k-1]) * new[k-1] + joined[k] from the previous chunk's
+    # state. joined[k] is previous at 0 and states[k-1] past it, so nothing is ever concatenated.
+    # The wrappers guarantee contiguous states, previous and outputs, so the plane is flat here;
+    # a_last is the cumsum's last column, read in stride.
+    pid = tl.program_id(0).to(tl.int64)
+    tiles = tl.cdiv(pn, SPN)
+    tile = pid % tiles
+    bh = pid // tiles
+    head = bh % heads
+    batch = bh // heads
+    offs = tile * SPN + tl.arange(0, SPN)
+    om = offs < pn
+    a_base = a_ptr + batch * stride_ab + head * stride_ah
+    s = tl.load(prev_ptr + (batch * heads + head) * pn + offs, mask=om, other=0.0)
+    tl.store(out_ptr + (batch * chunks * heads + head) * pn + offs, s, mask=om)
+    for k in tl.range(1, chunks):
+        decay = tl.exp(tl.load(a_base + (k - 1) * stride_ak))
+        joined = tl.load(states_ptr + ((batch * chunks + (k - 1)) * heads + head) * pn + offs, mask=om, other=0.0)
+        s = decay * s + joined
+        tl.store(out_ptr + ((batch * chunks + k) * heads + head) * pn + offs, s, mask=om)
+    decay = tl.exp(tl.load(a_base + (chunks - 1) * stride_ak))
+    joined = tl.load(states_ptr + ((batch * chunks + (chunks - 1)) * heads + head) * pn + offs, mask=om, other=0.0)
+    tl.store(final_ptr + (batch * heads + head) * pn + offs, decay * s + joined, mask=om)
+
+
+@triton.jit(do_not_specialize=["chunks", "heads", "pn", "tiles"])
+def _state_bwd(
+    a_ptr,
+    out_ptr,
+    grad_out_ptr,
+    grad_final_ptr,
+    grad_states_ptr,
+    grad_prev_ptr,
+    grad_a_ptr,
+    chunks,
+    heads,
+    pn,
+    tiles,
+    stride_ab,
+    stride_ah,
+    stride_ak,
+    SPN: tl.constexpr,
+):
+    # The adjoint of the forward's recurrence: lambda[chunks] is the final state's gradient and
+    # lambda[k-1] = grad[k-1] + exp(a_last[k-1]) * lambda[k], so one pass back over the chunks yields
+    # the states' gradient lambda[k] at index k-1, the previous state's lambda[0], and the cumsum's
+    # last column e[k] * <lambda[k], s[k-1]> row by row. Each tile's row lands in its own grad_a slot;
+    # the wrapper sums the tiles, so no atomics and a deterministic order.
+    pid = tl.program_id(0).to(tl.int64)
+    tile = pid % tiles
+    bh = pid // tiles
+    head = bh % heads
+    batch = bh // heads
+    offs = tile * SPN + tl.arange(0, SPN)
+    om = offs < pn
+    a_base = a_ptr + batch * stride_ab + head * stride_ah
+    lam = tl.load(grad_final_ptr + (batch * heads + head) * pn + offs, mask=om, other=0.0)
+    for j in tl.range(0, chunks):
+        k = chunks - j
+        decay = tl.exp(tl.load(a_base + (k - 1) * stride_ak))
+        s_prev = tl.load(out_ptr + ((batch * chunks + (k - 1)) * heads + head) * pn + offs, mask=om, other=0.0)
+        tl.store(grad_a_ptr + pid * chunks + (k - 1), decay * tl.sum(lam * s_prev, 0))
+        tl.store(grad_states_ptr + ((batch * chunks + (k - 1)) * heads + head) * pn + offs, lam, mask=om)
+        gy = tl.load(grad_out_ptr + ((batch * chunks + (k - 1)) * heads + head) * pn + offs, mask=om, other=0.0)
+        lam = gy + decay * lam
+    tl.store(grad_prev_ptr + (batch * heads + head) * pn + offs, lam, mask=om)
+
+
+class _StateRecurrence(torch.autograd.Function):
+    """The inter-chunk state recurrence's forward and backward; the module docstring says what it replaces."""
+
+    @staticmethod
+    def forward(ctx, a_last, previous, states):
+        batch, chunks, heads, head_dim, state_size = states.shape
+        pn = head_dim * state_size
+        out = torch.empty_like(states)
+        final = torch.empty((batch, heads, head_dim, state_size), dtype=states.dtype, device=states.device)
+        grid = (batch * heads * triton.cdiv(pn, _SPN),)
+        _state_fwd[grid](
+            a_last,
+            previous,
+            states,
+            out,
+            final,
+            chunks,
+            heads,
+            pn,
+            a_last.stride(0),
+            a_last.stride(1),
+            a_last.stride(2),
+            SPN=_SPN,
+        )
+        ctx.save_for_backward(out, a_last)
+        ctx.chunks, ctx.heads, ctx.pn = chunks, heads, pn
+        return out, final
+
+    @staticmethod
+    def backward(ctx, grad_out, grad_final):
+        out, a_last = ctx.saved_tensors
+        chunks, heads, pn = ctx.chunks, ctx.heads, ctx.pn
+        batch = grad_final.shape[0]
+        tiles = triton.cdiv(pn, _SPN)
+        grad_out = grad_out.contiguous()
+        grad_final = grad_final if grad_final.is_contiguous() else grad_final.contiguous()
+        grad_states = torch.empty_like(out)
+        grad_prev = torch.empty_like(grad_final)
+        grad_a_rows = torch.empty((batch * heads * tiles, chunks), dtype=torch.float32, device=out.device)
+        grid = (batch * heads * tiles,)
+        _state_bwd[grid](
+            a_last,
+            out,
+            grad_out,
+            grad_final,
+            grad_states,
+            grad_prev,
+            grad_a_rows,
+            chunks,
+            heads,
+            pn,
+            tiles,
+            a_last.stride(0),
+            a_last.stride(1),
+            a_last.stride(2),
+            SPN=_SPN,
+        )
+        # One row per (batch, head, tile): the tiles' partial dots sum into the cumsum's last column.
+        grad_a = grad_a_rows.view(batch, heads, tiles, chunks).sum(2)
+        return grad_a, grad_prev, grad_states
+
+
+def state_recurrence(a_last, previous, states):
+    """The states past each chunk and the final state, by the linear recurrence new[k] = exp(a_last[k-1])
+    * new[k-1] + joined[k] over the chunks; ``a_last`` is the cumsum's last column, read in stride."""
+    if not states.is_cuda:
+        raise ValueError("The fused chunk-scan regions run on CUDA; the eager path is the CPU reference.")
+    states = states if states.is_contiguous() else states.contiguous()
+    previous = previous if previous.is_contiguous() else previous.contiguous()
+    return _StateRecurrence.apply(a_last, previous, states)
+
+
 def warm_nemotron_scan_kernels(device: torch.device) -> None:
     """Compile every kernel's binary before the first step, in the dtypes a step and the scan's
     tests pass: bf16 activations with float32 parameters, and float32 throughout. Shapes are runtime
@@ -1271,5 +1433,35 @@ def warm_nemotron_scan_kernels(device: torch.device) -> None:
         a_cumsum_warm.stride(3),
         BD=_BD,
         HB=_HB,
+    )
+    # The state recurrence runs in float32 like M's producer, so one warm-up covers every dtype.
+    # a_last is the cumsum's last column as a strided view, the shape the scan passes it in.
+    a_last_warm = a_cumsum_warm[:, :, :, -1]
+    states_warm = torch.empty((batch, chunks_warm, heads, head_dim, state), dtype=torch.float32, device=device)
+    previous_warm = torch.zeros((batch, 1, heads, head_dim, state), dtype=torch.float32, device=device)
+    with torch.no_grad():
+        state_recurrence(a_last_warm, previous_warm, states_warm)
+    grad_out_warm = torch.empty_like(states_warm)
+    grad_final_warm = torch.empty((batch, heads, head_dim, state), dtype=torch.float32, device=device)
+    grad_states_warm = torch.empty_like(states_warm)
+    grad_prev_warm = torch.empty_like(grad_final_warm)
+    warm_tiles = triton.cdiv(head_dim * state, _SPN)
+    grad_a_rows_warm = torch.empty((batch * heads * warm_tiles, chunks_warm), dtype=torch.float32, device=device)
+    _state_bwd[(batch * heads * warm_tiles,)](
+        a_last_warm,
+        states_warm,
+        grad_out_warm,
+        grad_final_warm,
+        grad_states_warm,
+        grad_prev_warm,
+        grad_a_rows_warm,
+        chunks_warm,
+        heads,
+        head_dim * state,
+        warm_tiles,
+        a_last_warm.stride(0),
+        a_last_warm.stride(1),
+        a_last_warm.stride(2),
+        SPN=_SPN,
     )
     logger.info("Nemotron chunk-scan kernels warmed on %s", device)

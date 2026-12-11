@@ -4,7 +4,9 @@
   widths, at a length that divides the chunk and one that pads, a single document and packed rows,
   fp32 throughout and bf16 activations with fp32 parameters (the eager path runs the dt chain in the
   activation's dtype, the kernel in float32, so bf16's agreement is to its own rounding),
-- a scan returning final states, which no fused region touches, still matches,
+- a scan returning final states, which the fused state recurrence produces, still matches, and the
+  recurrence's own unit check covers the gradient an initial state takes, which the scan's
+  default-None initial states never exercise,
 - the warm-up compiles every binary, its odd warm-up length covering the pad path.
 
 Run: torchrun --nproc_per_node=1 tests/gpu/kernels/test_nemotron_scan_fusion.py
@@ -105,6 +107,56 @@ def test_final_states_match(activations: torch.dtype, tolerance: float) -> None:
         raise AssertionError("a scan returning final states differs from the eager path")
 
 
+def test_state_recurrence_unit(chunks: int, head_dim: int, state_size: int, tolerance: float) -> None:
+    """The state recurrence alone, against the eager segment-sum block it replaces, with an initial
+    state that takes a gradient: the default-None scan never exercises the previous state's path."""
+    from torch.nn.functional import pad
+
+    batch, heads, chunk = 2, 4, 16
+    generator = torch.Generator().manual_seed(5678)
+    a_cumsum = torch.randn(batch, heads, chunks, chunk, generator=generator).cuda()
+    # The cumsum's last column as a strided view, the shape the scan passes the kernel, made a leaf
+    # so the check can ask for its gradient directly.
+    a_last = a_cumsum[:, :, :, -1].detach().requires_grad_(True)
+
+    def eager(a_last, previous, states):
+        decay = torch.exp(nemotron_h.nemotron_modeling.segment_sum(pad(a_last, (1, 0)))).transpose(1, 3)
+        joined = torch.cat([previous, states], dim=1)
+        new_states = torch.einsum("bzch,bzhpn->bchpn", decay, joined)
+        return new_states[:, :-1], new_states[:, -1]
+
+    results = {}
+    for flag in ("1", "0"):
+        os.environ["HALO_FUSED_SCAN"] = flag
+        previous = torch.randn(batch, 1, heads, head_dim, state_size, generator=generator).cuda().requires_grad_(True)
+        states = torch.randn(batch, chunks, heads, head_dim, state_size, generator=generator).cuda().requires_grad_(True)
+        if flag == "1":
+            outputs = fused_scan.state_recurrence(a_last, previous, states)
+        else:
+            outputs = eager(a_last, previous, states)
+        grads = torch.autograd.grad(
+            [output.float().pow(2).sum() for output in outputs], [previous, states, a_last], allow_unused=True
+        )
+        results[flag] = (
+            [output.detach().clone() for output in outputs],
+            [grad.detach().clone() if grad is not None else None for grad in grads],
+        )
+    os.environ.pop("HALO_FUSED_SCAN", None)
+    fused, eager_result = results["1"], results["0"]
+    output_diffs = [_relative_diff(a, b) for a, b in zip(fused[0], eager_result[0], strict=True)]
+    grad_diffs = [
+        _relative_diff(a, b)
+        for a, b in zip(fused[1], eager_result[1], strict=True)
+        if a is not None and b is not None
+    ]
+    if max([*output_diffs, *grad_diffs]) > tolerance:
+        raise AssertionError(
+            f"the state recurrence differs from eager at {chunks} chunks: outputs {[f'{d:.2e}' for d in output_diffs]}, "
+            f"grads {[f'{d:.2e}' for d in grad_diffs]}, tolerance {tolerance:.0e}"
+        )
+    log(f"state recurrence unit at {chunks} chunks: outputs {max(output_diffs):.2e}, grads max {max(grad_diffs):.2e}")
+
+
 @gpu_test_main(exact_world_size=1)
 def run(ctx) -> dict:
     device = torch.device("cuda")
@@ -127,6 +179,12 @@ def run(ctx) -> dict:
         "final_states_match",
         functools.partial(test_final_states_match, torch.float32, _FP32_TOLERANCE),
     )
+    for chunks, head_dim, state_size in ((1, 8, 16), (3, 8, 16), (2, 32, 64)):
+        record_check(
+            checks,
+            f"state_recurrence_unit[{chunks}c]",
+            functools.partial(test_state_recurrence_unit, chunks, head_dim, state_size, _FP32_TOLERANCE),
+        )
     return {"checks": checks}
 
 

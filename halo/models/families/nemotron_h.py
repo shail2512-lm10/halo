@@ -141,10 +141,16 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
         if initial_states is None
         else initial_states[:, None].to(dtype=states.dtype, device=states.device)
     )
-    decay_chunk = nemotron_modeling.segment_sum(F.pad(A_cumsum[:, :, :, -1], (1, 0)))
-    joined = torch.cat([previous, states], dim=1)
-    new_states = torch.einsum("bzch,bzhpn->bchpn", torch.exp(decay_chunk).transpose(1, 3), joined)
-    states, final_state = new_states[:, :-1], new_states[:, -1]
+    if use_fused:
+        # The states past each chunk follow the linear recurrence new[k] = exp(a_last[k-1]) * new[k-1] +
+        # joined[k], so the kernel walks the chunks once instead of contracting the (chunks+1)^2 decay
+        # matrix the segment-sum path builds over every chunk pair.
+        states, final_state = fused_scan.state_recurrence(A_cumsum[:, :, :, -1], previous, states)
+    else:
+        decay_chunk = nemotron_modeling.segment_sum(F.pad(A_cumsum[:, :, :, -1], (1, 0)))
+        joined = torch.cat([previous, states], dim=1)
+        new_states = torch.einsum("bzch,bzhpn->bchpn", torch.exp(decay_chunk).transpose(1, 3), joined)
+        states, final_state = new_states[:, :-1], new_states[:, -1]
 
     grouped_states = states.reshape(batch, chunks, groups, heads_per_group, head_dim, state_size)
     y_off_raw = (
