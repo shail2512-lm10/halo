@@ -1,0 +1,53 @@
+{
+  "extra_families": [
+    "terminal",
+    "scientific"
+  ],
+  "block": [
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "terminal",
+    "scientific"
+  ],
+  "blocks": 1,
+  "optimizer_steps": 5,
+  "priority_problems": [
+    "authored:choir-overlap",
+    "authored:coffee-bags",
+    "authored:crate-translation",
+    "authored:checkout-word-span",
+    "authored:bench-pair-labels",
+    "authored:door-pin-digits",
+    "authored:film-freeze-notes",
+    "authored:coil-weakest-axis",
+    "authored:dose-freeze-thaw",
+    "authored:emissivity-equivalent-surface",
+    "authored:fermentation-yield-mixture",
+    "authored:cairn-rise-window",
+    "codeforces:1015B",
+    "authored:festival-badge-groups",
+    "authored:state-simulation-chronicle",
+    "authored:bench-test-counter",
+    "authored:borrower-payment",
+    "authored:artifact-reconciliation-matrix",
+    "authored:accessibility-caption-cues",
+    "authored:bench-rack-warnings"
+  ],
+  "run_seconds": 10800
+}
