@@ -219,6 +219,31 @@ def _debug_state_block() -> None:
         )
 
 
+def _debug_profile() -> None:
+    """The fused scan's op breakdown under the torch profiler: what each remaining kernel family
+    costs at a mid and a long shape, so a next region targets the fattest eager leftover, not a guess.
+    CPU ops are recorded without stacks; the op's self CUDA time is what its kernels spend."""
+    from torch.profiler import ProfilerActivity, profile
+
+    arguments = _arguments()
+    for length in (8192, 32768):
+        inputs = _inputs(length, False)
+        tensors = _grad_tensors(inputs)
+        for _ in range(WARMUP):
+            output = nemotron_h._document_chunk_scan(**inputs, **arguments)
+            torch.autograd.grad(output.float().pow(2).sum(), tensors)
+        torch.cuda.synchronize()
+        with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+            for _ in range(TIMED):
+                output = nemotron_h._document_chunk_scan(**inputs, **arguments)
+                torch.autograd.grad(output.float().pow(2).sum(), tensors)
+            torch.cuda.synchronize()
+        table = prof.key_averages().table(sort_by="self_cuda_time_total", row_limit=25, max_name_column_width=90)
+        for row in table.splitlines():
+            if "aten::" in row or "void " in row or "nccl" in row or "Self CPU" in row or "Self CUDA" in row:
+                print(f"[scan-bench] profile {length}: {row.strip()}")  # noqa: T201
+
+
 def main() -> None:
     # Warm the fused regions' binaries the way a run does: the bench never passes through a mixer
     # forward, where the warm-up latches, so it compiles here instead. The base tree has no fused
@@ -232,6 +257,10 @@ def main() -> None:
         _debug_x_residual()
         _debug_scan_grads()
         _debug_state_block()
+        _debug_profile()
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "profile":
+        _debug_profile()
         return
     if len(sys.argv) > 1 and sys.argv[1].startswith("compiled"):
         dynamic = sys.argv[1] == "compiled-dynamic"
