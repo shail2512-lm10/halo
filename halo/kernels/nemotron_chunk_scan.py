@@ -487,7 +487,7 @@ class _OutputAssembly(torch.autograd.Function):
         # chunked, the offset contribution group-major as the states contraction wrote it.
         grad_y_diag = torch.empty((batch, chunks, heads, chunk, head_dim), dtype=torch.float32, device=y_off_raw.device)
         grad_y_off = torch.empty(
-            (batch, chunks, groups, (heads // groups) * head_dim, chunk), dtype=torch.float32, device=y_off_raw.device
+            (batch, chunks, groups, chunk, (heads // groups) * head_dim), dtype=torch.float32, device=y_off_raw.device
         )
         grad_residual = torch.empty((batch, padded_rows, heads, head_dim), dtype=torch.float32, device=y_off_raw.device)
         grad_cs_rows = torch.empty((batch * padded_rows, heads), dtype=torch.float32, device=y_off_raw.device)
