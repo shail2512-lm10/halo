@@ -21,8 +21,15 @@ import sys
 import time
 
 import torch
+from torch.nn.functional import pad
 
 from halo.models.families import nemotron_h
+
+try:
+    # The base tree Halo runs against has no fused module; the bench still times it, eagerly.
+    from halo.kernels import nemotron_chunk_scan as fused_scan
+except ImportError:
+    fused_scan = None
 
 HEADS, HEAD_DIM, STATE, GROUPS, CHUNK = 64, 64, 128, 8, 128
 LENGTHS = (1024, 2048, 4096, 8192, 16384, 32768)
@@ -123,8 +130,6 @@ def _debug_x_residual() -> None:
     """The x/residual Function alone: forward values, and its gradient split into the two terms
     the kernel computes (2x·dt from the x path, 2·residual·D from the residual path), against the
     eager reference, for a shape that divides the chunk and one that pads."""
-    from halo.kernels import nemotron_chunk_scan as fused
-
     batch, heads, head_dim, chunk = 1, 8, 16, 32
     generator = torch.Generator().manual_seed(7)
     for valid_rows in (96, 100):
@@ -132,14 +137,14 @@ def _debug_x_residual() -> None:
         dt_proc = torch.rand(batch, valid_rows, heads, generator=generator).cuda()
         d = torch.randn(heads, generator=generator).cuda()
         hidden = hidden.requires_grad_(True)
-        x, residual = fused.x_residual(hidden, dt_proc, d, chunk)
+        x, residual = fused_scan.x_residual(hidden, dt_proc, d, chunk)
         x_flat = x.reshape(batch, -1, heads, head_dim)
         grad = torch.autograd.grad(x.float().pow(2).sum() + residual.float().pow(2).sum(), hidden)[0]
 
         hidden_eager = hidden.detach().clone().requires_grad_(True)
-        padded_rows, _ = fused.chunk_pad(valid_rows, chunk)
+        padded_rows, _ = fused_scan.chunk_pad(valid_rows, chunk)
 
-        def pad_to(t):
+        def pad_to(t, padded_rows=padded_rows, valid_rows=valid_rows):
             return torch.cat([t, torch.zeros(batch, padded_rows - valid_rows, *t.shape[2:], device=t.device)], 1)
 
         x_eager = pad_to(hidden_eager * dt_proc[..., None])
@@ -178,32 +183,30 @@ def _debug_state_block() -> None:
     """The inter-chunk state recurrence, timed alone: the last unfused block of the scan. Forward and
     backward of pad, segment_sum, exp, transpose and the einsum over all chunk pairs, on synthesized
     cumsums and states of the scan's own shapes, against the whole fused scan at the same shape."""
-    from torch.nn.functional import pad
-
     generator = torch.Generator().manual_seed(SEED)
     for length in (8192, 16384, 32768):
         chunks = length // CHUNK
         a_cumsum = torch.randn(1, HEADS, chunks, CHUNK, generator=generator).cuda().requires_grad_(True)
         states = torch.randn(1, chunks, HEADS, HEAD_DIM, STATE, generator=generator).cuda().requires_grad_(True)
 
-        def block(a_cumsum, states):
-            decay = torch.exp(nemotron_h.nemotron_modeling.segment_sum(pad(a_cumsum[:, :, :, -1], (1, 0)))).transpose(1, 3)
-            joined = torch.cat([torch.zeros_like(states[:, :1]), states], dim=1)
+        def block(block_a, block_states):
+            decay = torch.exp(nemotron_h.nemotron_modeling.segment_sum(pad(block_a[:, :, :, -1], (1, 0)))).transpose(1, 3)
+            joined = torch.cat([torch.zeros_like(block_states[:, :1]), block_states], dim=1)
             new_states = torch.einsum("bzch,bzhpn->bchpn", decay, joined)
             return new_states[:, :-1], new_states[:, -1]
 
-        def run_block():
-            new_states, final = block(a_cumsum, states)
-            torch.autograd.grad(new_states.float().pow(2).sum() + final.float().pow(2).sum(), (a_cumsum, states))
+        def run_block(run_a, run_states):
+            new_states, final = block(run_a, run_states)
+            torch.autograd.grad(new_states.float().pow(2).sum() + final.float().pow(2).sum(), (run_a, run_states))
 
         for _ in range(WARMUP):
-            run_block()
+            run_block(a_cumsum, states)
         torch.cuda.synchronize()
         runs = []
         for _ in range(TIMED):
             torch.cuda.synchronize()
             start = time.perf_counter()
-            run_block()
+            run_block(a_cumsum, states)
             torch.cuda.synchronize()
             runs.append(time.perf_counter() - start)
         block_time = statistics.median(runs)
@@ -220,12 +223,8 @@ def main() -> None:
     # Warm the fused regions' binaries the way a run does: the bench never passes through a mixer
     # forward, where the warm-up latches, so it compiles here instead. The base tree has no fused
     # regions to warm.
-    try:
-        from halo.kernels import nemotron_chunk_scan as fused_scan
-
+    if fused_scan is not None:
         fused_scan.warm_nemotron_scan_kernels(torch.device("cuda"))
-    except ImportError:
-        pass
     # `compiled` / `compiled-dynamic` run the same scan under torch.compile: Inductor fuses the elementwise
     # chains into Triton kernels, the ceiling a hand-written kernel could reach, without touching halo/.
     # The dynamic form is the one production would run: a packed row's document batches vary in shape.
