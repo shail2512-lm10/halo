@@ -174,6 +174,48 @@ def _debug_scan_grads() -> None:
     print(f"[scan-bench] fused/eager at worst element: {ratio:.4f}")  # noqa: T201
 
 
+def _debug_state_block() -> None:
+    """The inter-chunk state recurrence, timed alone: the last unfused block of the scan. Forward and
+    backward of pad, segment_sum, exp, transpose and the einsum over all chunk pairs, on synthesized
+    cumsums and states of the scan's own shapes, against the whole fused scan at the same shape."""
+    from torch.nn.functional import pad
+
+    generator = torch.Generator().manual_seed(SEED)
+    for length in (8192, 16384, 32768):
+        chunks = length // CHUNK
+        a_cumsum = torch.randn(1, HEADS, chunks, CHUNK, generator=generator).cuda().requires_grad_(True)
+        states = torch.randn(1, chunks, HEADS, HEAD_DIM, STATE, generator=generator).cuda().requires_grad_(True)
+
+        def block(a_cumsum, states):
+            decay = torch.exp(nemotron_h.nemotron_modeling.segment_sum(pad(a_cumsum[:, :, :, -1], (1, 0)))).transpose(1, 3)
+            joined = torch.cat([torch.zeros_like(states[:, :1]), states], dim=1)
+            new_states = torch.einsum("bzch,bzhpn->bchpn", decay, joined)
+            return new_states[:, :-1], new_states[:, -1]
+
+        def run_block():
+            new_states, final = block(a_cumsum, states)
+            torch.autograd.grad(new_states.float().pow(2).sum() + final.float().pow(2).sum(), (a_cumsum, states))
+
+        for _ in range(WARMUP):
+            run_block()
+        torch.cuda.synchronize()
+        runs = []
+        for _ in range(TIMED):
+            torch.cuda.synchronize()
+            start = time.perf_counter()
+            run_block()
+            torch.cuda.synchronize()
+            runs.append(time.perf_counter() - start)
+        block_time = statistics.median(runs)
+        os.environ["HALO_FUSED_SCAN"] = "1"
+        scan_time, _ = _time_shape(length, False)
+        os.environ.pop("HALO_FUSED_SCAN", None)
+        print(  # noqa: T201
+            f"[scan-bench] state block {length}: fwd+bwd {block_time:.4f} s, whole scan {scan_time:.4f} s, "
+            f"share {block_time / scan_time:.0%}"
+        )
+
+
 def main() -> None:
     # Warm the fused regions' binaries the way a run does: the bench never passes through a mixer
     # forward, where the warm-up latches, so it compiles here instead. The base tree has no fused
@@ -190,6 +232,7 @@ def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "debug":
         _debug_x_residual()
         _debug_scan_grads()
+        _debug_state_block()
         return
     if len(sys.argv) > 1 and sys.argv[1].startswith("compiled"):
         dynamic = sys.argv[1] == "compiled-dynamic"
