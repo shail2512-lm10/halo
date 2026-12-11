@@ -68,7 +68,7 @@ def _m_fwd(
     lm = ll < chunk
     sm = ss < chunk
     tile_mask = lm[:, None] & sm[None, :]
-    g_tile = tl.load(g_ptr + ((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi, mask=tile_mask, other=0.0)
+    g_tile = tl.load(g_ptr + ((batch_chunk * groups + gi) * chunk + ll[:, None]) * chunk + ss[None, :], mask=tile_mask, other=0.0)
     batch = batch_chunk // chunks
     chunk_index = batch_chunk % chunks
     cum_chunk_off = batch * stride_cb + chunk_index * stride_cc
@@ -462,7 +462,7 @@ def _m_bwd_g(
         )
         grad_tile += grad_m_tile * factor
     tl.store(
-        grad_g_ptr + ((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi,
+        grad_g_ptr + ((batch_chunk * groups + gi) * chunk + ll[:, None]) * chunk + ss[None, :],
         grad_tile,
         mask=tile_mask,
     )
@@ -518,7 +518,7 @@ def _m_bwd_cs(
                     other=0.0,
                 )
                 g_tile = tl.load(
-                    g_ptr + ((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi,
+                    g_ptr + ((batch_chunk * groups + gi) * chunk + ll[:, None]) * chunk + ss[None, :],
                     mask=tile_mask,
                     other=0.0,
                 )
@@ -544,7 +544,7 @@ def _m_bwd_cs(
                     other=0.0,
                 )
                 g_tile = tl.load(
-                    g_ptr + ((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi,
+                    g_ptr + ((batch_chunk * groups + gi) * chunk + ll[:, None]) * chunk + ss[None, :],
                     mask=tile_mask,
                     other=0.0,
                 )
@@ -1027,21 +1027,32 @@ def x_residual(hidden, dt_proc, d, chunk_size):
     return x.view(batch, chunks, chunk_size, heads, head_dim), residual
 
 
-@triton.jit(do_not_specialize=["valid_rows", "padded_rows", "trailing"])
-def _cast_pad_fwd(src_ptr, out_ptr, valid_rows, padded_rows, trailing, BD: tl.constexpr):
-    # B or C cast to float32 and padded into chunk layout: one pass where the eager path copies
-    # twice, once for the cast and once for the pad.
+@triton.jit(do_not_specialize=["valid_rows", "padded_rows", "trailing", "state", "chunk"])
+def _cast_pad_fwd(src_ptr, out_ptr, valid_rows, padded_rows, trailing, state, chunk, BD: tl.constexpr):
+    # B or C cast to float32 and padded straight into the G contraction's layout, [batch, chunk,
+    # group, position, state], where the bmm reads the plane without a permute copy: one pass where
+    # the eager path copies twice and einsum would copy again permuting into bmm form.
     row = tl.program_id(0).to(tl.int64)
     batch = row // padded_rows
     position = row % padded_rows
+    in_chunk = position % chunk
+    chunk_index = position // chunk
+    chunks = padded_rows // chunk
+    groups = trailing // state
     valid = position < valid_rows
     for t0 in tl.range(0, trailing, BD):
         tt = t0 + tl.arange(0, BD)
         tm = tt < trailing
+        gg = tt // state
+        nn = tt % state
         value = tl.load(src_ptr + (batch * valid_rows + position) * trailing + tt, mask=tm & valid, other=0.0).to(
             tl.float32
         )
-        tl.store(out_ptr + row * trailing + tt, value, mask=tm)
+        tl.store(
+            out_ptr + (((batch * chunks + chunk_index) * groups + gg) * chunk + in_chunk) * state + nn,
+            value,
+            mask=tm,
+        )
 
 
 class _CastPad(torch.autograd.Function):
@@ -1050,9 +1061,10 @@ class _CastPad(torch.autograd.Function):
     @staticmethod
     def forward(ctx, src, chunk_size):
         batch, valid_rows = src.shape[:2]
-        trailing = 1
-        for size in src.shape[2:]:
-            trailing *= size
+        if src.dim() != 4:
+            raise ValueError("cast_pad_chunks takes B or C as [batch, rows, groups, state].")
+        groups, state = src.shape[2:]
+        trailing = groups * state
         padded_rows, _ = chunk_pad(valid_rows, chunk_size)
         out = torch.empty((batch, padded_rows, trailing), dtype=torch.float32, device=src.device)
         _cast_pad_fwd[(batch * padded_rows,)](
@@ -1061,6 +1073,8 @@ class _CastPad(torch.autograd.Function):
             valid_rows,
             padded_rows,
             trailing,
+            state,
+            chunk_size,
             BD=_BD,
         )
         ctx.save_for_backward(src)
@@ -1072,22 +1086,26 @@ class _CastPad(torch.autograd.Function):
     def backward(ctx, grad_out):
         (src,) = ctx.saved_tensors
         batch = src.shape[0]
-        trailing = 1
-        for size in src.shape[2:]:
-            trailing *= size
-        grad = grad_out.reshape(batch, ctx.padded_rows, trailing)[:, : ctx.valid_rows]
+        trailing = src.shape[2] * src.shape[3]
+        # The contraction layout back to the rows: one materialization from the group-major order,
+        # then the same slice and cast the old backward made.
+        grad = (
+            grad_out.permute(0, 1, 3, 2, 4)
+            .reshape(batch, ctx.padded_rows, trailing)[:, : ctx.valid_rows]
+        )
         return grad.reshape(src.shape).to(src.dtype), None
 
 
 def cast_pad_chunks(src, chunk_size):
-    """B or C as float32 in chunk layout, padded with zeros; the eager path's two copies are gone."""
+    """B or C as float32 in the G contraction's layout, [batch, chunk, group, position, state],
+    padded with zeros; the eager path's two copies are gone, and so is einsum's permute."""
     if not src.is_cuda:
         raise ValueError("The fused chunk-scan regions run on CUDA; the eager path is the CPU reference.")
     src = src if src.is_contiguous() else src.contiguous()
-    batch, valid_rows = src.shape[:2]
+    batch, valid_rows, groups, state = src.shape
     out = _CastPad.apply(src, chunk_size)
     padded_rows, chunks = chunk_pad(valid_rows, chunk_size)
-    return out.view(batch, chunks, chunk_size, *src.shape[2:])
+    return out.view(batch, chunks, groups, chunk_size, state)
 
 
 # The state recurrence's tile over one head's flattened [head_dim, state] plane.

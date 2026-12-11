@@ -112,13 +112,19 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
         A = A.permute(0, 3, 1, 2)
     A_cumsum = torch.cumsum(A, dim=-1)
 
-    G = torch.einsum("bclgn,bcsgn->bclsg", C, B)
     # The diagonal keeps the group axis and splits L's head axis per group, instead of materializing G once per
     # head: the same products, one [b, c, l, s, heads] tensor fewer in the forward and in the backward. The fused
     # path carries the same layout one step further and never materializes the decay matrix either.
     if use_fused:
+        # The cast-and-pad wrote B and C in the contraction's own [b, c, g, pos, n] layout, so the
+        # bmm reads them as plain views; the einsum would permute-copy each operand into this form.
+        G = torch.bmm(
+            C.reshape(-1, chunk_size, state_size),
+            B.reshape(-1, chunk_size, state_size).transpose(1, 2),
+        ).reshape(batch, chunks, groups, chunk_size, chunk_size)
         M = fused_scan.m_producer(G, A_cumsum, groups, heads_per_group, chunk_size)
     else:
+        G = torch.einsum("bclgn,bcsgn->bclsg", C, B)
         L = torch.exp(nemotron_modeling.segment_sum(A))
         L_groups = L.reshape(batch, groups, heads_per_group, chunks, chunk_size, chunk_size).permute(0, 3, 4, 5, 1, 2)
         M = G[..., None] * L_groups
@@ -133,7 +139,12 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
         decay = torch.exp(A_cumsum[:, :, :, -1:] - A_cumsum).permute(0, 2, 3, 1)[..., None]
         x_decay = x * decay
     x_decay = x_decay.reshape(batch, chunks, chunk_size, groups, heads_per_group, head_dim)
-    states = torch.einsum("bclgn,bclgqp->bcgqpn", B, x_decay).reshape(batch, chunks, heads, head_dim, state_size)
+    # The fused path's B is [batch, chunk, group, pos, state], the eager one's [batch, chunk, pos, group, state].
+    states = (
+        torch.einsum("bcgln,bclgqp->bcgqpn", B, x_decay)
+        if use_fused
+        else torch.einsum("bclgn,bclgqp->bcgqpn", B, x_decay)
+    ).reshape(batch, chunks, heads, head_dim, state_size)
     del x_decay
 
     previous = (
@@ -154,7 +165,8 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
 
     grouped_states = states.reshape(batch, chunks, groups, heads_per_group, head_dim, state_size)
     y_off_raw = (
-        torch.einsum("bclgn,bcgqpn->bclgqp", C, grouped_states).reshape(batch, chunks, chunk_size, heads, head_dim)
+        (torch.einsum("bcgln,bcgqpn->bclgqp", C, grouped_states) if use_fused else
+         torch.einsum("bclgn,bcgqpn->bclgqp", C, grouped_states)).reshape(batch, chunks, chunk_size, heads, head_dim)
     )
     if use_fused:
         # The assembly's kernel writes the unpadded output directly, so the slice is gone with it.
