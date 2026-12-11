@@ -22,6 +22,7 @@ import time
 
 import torch
 from torch.nn.functional import pad
+from torch.profiler import ProfilerActivity, profile
 
 from halo.models.families import nemotron_h
 
@@ -225,8 +226,6 @@ def _debug_profile() -> None:
     """The fused scan's op breakdown under the torch profiler: what each remaining kernel family
     costs at a mid and a long shape, so a next region targets the fattest eager leftover, not a guess.
     Shapes are recorded, so a copy row names the tensor it moves. CPU ops without stacks."""
-    from torch.profiler import ProfilerActivity, profile
-
     arguments = _arguments()
     for length in (8192, 32768):
         inputs = _inputs(length, False)

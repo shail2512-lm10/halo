@@ -608,7 +608,6 @@ def _m_bwd_cs(
     head = pid % (groups * heads_per_group)
     batch_chunk = pid // (groups * heads_per_group)
     gi = head // heads_per_group
-    q = head % heads_per_group
     batch = batch_chunk // chunks
     chunk_index = batch_chunk % chunks
     cum_chunk_off = batch * stride_cb + chunk_index * stride_cc + head * stride_ch
