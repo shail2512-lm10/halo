@@ -1029,6 +1029,8 @@ def _x_grad_dt_d(
     batch = row // valid_rows
     position = row % valid_rows
     chunks = padded_rows // chunk
+    # The residual's gradient stays flat over the padded rows, the tail's own layout.
+    padded_row = batch * padded_rows + position
     for h0 in tl.range(0, heads, HB):
         hh = h0 + tl.arange(0, HB)
         hm = hh < heads
