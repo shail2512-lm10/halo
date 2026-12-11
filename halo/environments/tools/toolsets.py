@@ -172,7 +172,13 @@ def _file_tools(
             description=texts["write"],
             parameters=[
                 ToolParameter("path", "string", texts["write_path"]),
-                ToolParameter("content", "string", "Content to write to the file"),
+                ToolParameter(
+                    "content",
+                    "string",
+                    "Content to write to the file; a JSON object or array binds as canonical JSON "
+                    "(sorted keys, single spaces after separators, one trailing newline)",
+                    json_serialized=True,
+                ),
             ],
             handler=write_file,
         )

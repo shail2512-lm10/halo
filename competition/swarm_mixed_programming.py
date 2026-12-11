@@ -69,22 +69,36 @@ _SCIENTIFIC_TRAIN = (
         "3 28 2\n0 -5\n3 12\n1 41",
     ),
     _Problem(
-        "fermentation-yield-mixture",
-        "Blend fermentation samples using their positive volumes as weights. Each sample has a nonnegative "
-        "sugar concentration s and conversion fraction f in [0,1]. Read the number of samples n (1..500), "
-        "then n triples of volume v, s and f. Print the total converted sugar divided by total starting "
-        "sugar, where a sample contributes v*s starting sugar and v*s*f converted sugar. If starting "
-        "sugar sums to zero, print zero.",
+        "drain-field-equilibrium",
+        "A reservoir receives a steady inflow q, a positive real. Water leaves through n (1..8) outlets; "
+        "outlet i has a distinct nonnegative sill height s_i and a positive conductance k_i. While the "
+        "water level h exceeds a sill, that outlet passes k_i*sqrt(h-s_i) units of flow per minute. The "
+        "level settles exactly where the total outflow equals q. Read q, then n, then n pairs of s_i and "
+        "k_i. Print the equilibrium level h.",
         """
-        def solve(words):
-            data = list(map(float, words[1:]))
-            samples = list(zip(data[::3], data[1::3], data[2::3]))
-            sugar = sum(v * s for v, s, _ in samples)
-            return sum(v * s * f for v, s, f in samples) / sugar if sugar else 0.0
+                from math import sqrt
+
+                def solve(words):
+                    q, n = float(words[0]), int(words[1])
+                    values = list(map(float, words[2:]))
+                    sills, conductance = values[0::2], values[1::2]
+
+                    def outflow(level):
+                        return sum(k * sqrt(level - s) for s, k in zip(sills, conductance) if level > s)
+
+                    low, high = 0.0, max(sills) + (q / sum(conductance)) ** 2 + 1.0
+                    for _ in range(200):
+                        middle = (low + high) / 2
+                        if outflow(middle) < q:
+                            low = middle
+                        else:
+                            high = middle
+                    return (low + high) / 2
+
         """,
-        ("2\n2 3 0.5\n1 2 1", "0.625"),
-        (("2\n2 0 1\n1 0 0", "0.0"), ("3\n5 4 0\n1 2 1\n1 0 1", "0.090909090909")),
-        "2\n11 0.3 0.1\n4 0.2 0.9",
+        ("6\n2\n0 2\n4 1", "5.602721371823"),
+        (("3\n1\n0 2", "2.25"), ("10\n3\n0 1\n2 1\n9 4", "10.003984464111")),
+        "0.5\n2\n0 1\n1 1",
     ),
     _Problem(
         "sonar-ray-crossing",
@@ -249,26 +263,49 @@ _SCIENTIFIC_TRAIN = (
         "3\n2 1 2\n2 3 4\n1 9",
     ),
     _Problem(
-        "battery-open-circuit-fit",
-        "A cell's terminal voltage is modeled by V = E - R*I. Read n (2..500) and n pairs "
-        "of current I and voltage V. At least two currents differ. Fit E and R by unweighted "
-        "least squares to the voltages, with no sign restriction on R. Print the fitted open-circuit "
-        "voltage E.",
+        "reactor-sequenced-dose",
+        "A batch reactor starts at temperature T0 and runs a schedule of steps until the input ends. A "
+        "step is one of: set T, which instantly makes the temperature T; hold m, which keeps the current "
+        "temperature for m minutes; or ramp T m, which moves the temperature linearly from its current "
+        "value to T over m minutes. Durations are nonnegative reals. A dose meter integrates the square "
+        "of the temperature excess over 100 degrees, counting only the part above 100, across the whole "
+        "schedule. Read T0, then the steps. Print the integrated dose.",
         """
-        from math import fsum
+                def solve(words):
+                    temperature = float(words[0])
+                    exposure = 0.0
+                    index = 1
+                    while index < len(words):
+                        kind = words[index]
+                        index += 1
+                        if kind == "set":
+                            temperature = float(words[index])
+                            index += 1
+                        elif kind == "hold":
+                            minutes = float(words[index])
+                            index += 1
+                            hot = max(0.0, temperature - 100.0)
+                            exposure += minutes * hot * hot
+                        else:
+                            target, minutes = float(words[index]), float(words[index + 1])
+                            index += 2
+                            low, high = temperature - 100.0, target - 100.0
+                            if minutes > 0:
+                                if low >= 0.0 and high >= 0.0:
+                                    exposure += minutes * (low * low + low * high + high * high) / 3.0
+                                elif low > 0.0 and high < 0.0:
+                                    crossing = minutes * low / (low - high)
+                                    exposure += crossing * low * low / 3.0
+                                elif low < 0.0 and high > 0.0:
+                                    crossing = minutes * -low / (high - low)
+                                    exposure += (minutes - crossing) * high * high / 3.0
+                            temperature = target
+                    return exposure
 
-        def solve(words):
-            current = list(map(float, words[1::2]))
-            voltage = list(map(float, words[2::2]))
-            mean_i = fsum(current) / len(current)
-            mean_v = fsum(voltage) / len(voltage)
-            centered = [i - mean_i for i in current]
-            slope = fsum(di * (v - mean_v) for di, v in zip(centered, voltage)) / fsum(di ** 2 for di in centered)
-            return mean_v - slope * mean_i
         """,
-        ("2\n1 8\n3 4", "10.0"),
-        (("3\n-2 3\n0 3\n8 3", "3.0"), ("3\n1 2\n2 6\n3 6", "0.6666666666667")),
-        "4\n2 7\n2 6.7\n5 5.1\n6 4.2",
+        ("90\nset 110\nhold 5\nramp 120 10\nset 95\nhold 3", "2833.3333333333"),
+        (("120\nhold 2\nset 130\nhold 1", "1700.0"), ("100\nramp 150 10\nramp 90 10", "15277.777777778")),
+        "80\nramp 130 10\nhold 0\nset 80\nramp 82 5",
     ),
     _Problem(
         "polarizer-train",
@@ -390,22 +427,34 @@ _SCIENTIFIC_TRAIN = (
         "3\n0.2 0.001\n15 5\n0.8 0.02",
     ),
     _Problem(
-        "emissivity-equivalent-surface",
-        "An array of plates radiates according to a model with emission proportional to A*e*T^4, where "
-        "A is area, e is emissivity and T is absolute temperature. Read n (1..500) then n triples A e T. "
-        "Areas are positive, emissivities are in [0,1] and temperatures are nonnegative. Print the "
-        "temperature of a unit-emissivity plate with the total array area and the same total emission.",
+        "wavefront-path-delay",
+        "A survey pulse enters a stack of n (1..8) plane-parallel layers at angle a degrees from the "
+        "vertical. Layer i has positive thickness h_i and positive propagation speed v_i, and the ray "
+        "crosses every layer. Refraction holds sin(theta_i)/v_i constant across the stack, where "
+        "theta_i is the ray angle from the vertical in layer i and theta_1 equals a. Read a, then n, "
+        "then n pairs of h_i and v_i. Print the total travel time through the stack. If the invariant "
+        "would need sin(theta_i) beyond 1 in any layer, print -1 instead.",
         """
-        def solve(words):
-            areas = list(map(float, words[1::3]))
-            emissivity = map(float, words[2::3])
-            temp = map(float, words[3::3])
-            signal = sum(a * e * t ** 4 for a, e, t in zip(areas, emissivity, temp))
-            return (signal / sum(areas)) ** 0.25
+                from math import asin, cos, radians, sin
+
+                def solve(words):
+                    angle, n = float(words[0]), int(words[1])
+                    values = list(map(float, words[2:]))
+                    layers = list(zip(values[0::2], values[1::2]))
+                    invariant = sin(radians(angle)) / layers[0][1]
+                    delay = 0.0
+                    for thickness, speed in layers:
+                        sine = invariant * speed
+                        if sine > 1.0:
+                            return -1.0
+                        theta = asin(sine)
+                        delay += thickness / (speed * cos(theta))
+                    return delay
+
         """,
-        ("2\n1 1 100\n3 1 100", "100.0"),
-        (("2\n2 0 350\n1 0 100", "0.0"), ("1\n400 0.0625 320", "160.0")),
-        "3\n3 0.2 255\n14 0.95 303\n4 0.5 273",
+        ("0\n2\n1 2\n1 4", "0.75"),
+        (("30\n2\n1 1\n1 1.5", "2.162605799737"), ("45\n3\n2 1\n3 2\n1 3", "-1.0")),
+        "80\n2\n1 2\n1 1",
     ),
     _Problem(
         "radioactive-two-stage-counter",
@@ -504,27 +553,38 @@ _SCIENTIFIC_TRAIN = (
         "3\n11 0.4 -8\n0.7 4.2 0\n7 2.1 39",
     ),
     _Problem(
-        "coil-weakest-axis",
-        "A coil array produces a symmetric two-dimensional stiffness matrix by summation. Coil i "
-        "adds k * u*u^T, where u = (cos(a), sin(a)) and angle a is in degrees. Read n (1..500) "
-        "and n pairs of a and nonnegative k. Print the smallest eigenvalue of the resulting "
-        "matrix, which is the stiffness in its weakest direction.",
+        "silo-smoothed-peak",
+        "A grain silo fill-rate record starts at minute t0 and covers k (1..100) consecutive intervals. "
+        "Read t0, then k, then the k strictly increasing interval end minutes e_1..e_k, where interval "
+        "i runs from e_{i-1} to e_i with e_0 = t0. Then read k triples p_i q_i r_i: on interval i the "
+        "fill rate at minute t is p_i*(t-e_{i-1})^2 + q_i*(t-e_{i-1}) + r_i, with real coefficients and "
+        "p_i possibly zero. Print the highest fill rate reached at any point of the record.",
         """
-        from math import cos, hypot, radians, sin
+                def solve(words):
+                    k = int(words[1])
+                    values = list(map(float, words[2:]))
+                    knots = [float(words[0])] + values[:k]
+                    coefficients = values[k:]
+                    best = float("-inf")
+                    for index in range(k):
+                        start, end = knots[index], knots[index + 1]
+                        p, q, r = coefficients[3 * index:3 * index + 3]
 
-        def solve(words):
-            xx, xy, yy = 0.0, 0.0, 0.0
-            for degrees, weight in zip(map(float, words[1::2]), map(float, words[2::2])):
-                angle = radians(degrees)
-                x, y = cos(angle), sin(angle)
-                xx += weight * x * x
-                xy += weight * x * y
-                yy += weight * y * y
-            return max(0.0, (xx + yy - hypot(xx - yy, 2 * xy)) / 2)
+                        def rate(minute, start=start, p=p, q=q, r=r):
+                            offset = minute - start
+                            return p * offset * offset + q * offset + r
+
+                        candidates = [rate(start), rate(end)]
+                        vertex = start - q / (2 * p) if p else None
+                        if vertex is not None and start <= vertex <= end:
+                            candidates.append(rate(vertex))
+                        best = max(best, max(candidates))
+                    return best
+
         """,
-        ("2\n0 7\n90 2", "2.0"),
-        (("2\n45 4\n225 2", "0.0"), ("3\n0 4\n90 4\n45 2", "4.0")),
-        "3\n0 12\n22 14\n-75 3",
+        ("0 2 10 20 -1 8 0 1 12 0", "220.0"),
+        (("0 1 5 0 0 4", "4.0"), ("0 1 10 -1 10 25", "50.0")),
+        "0 3 4 8 12 1 -6 10 0 0 5 2 -8 0",
     ),
 )
 

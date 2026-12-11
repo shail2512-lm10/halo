@@ -225,6 +225,35 @@ def test_a_list_or_object_for_a_string_parameter_is_refused_before_the_handler_r
     assert seen == [], "a refused call must never reach the handler"
 
 
+@pytest.mark.parametrize(("value", "expected"), [({"b": 1, "a": 2}, '{"a": 2, "b": 1}\n'), ([{"x": 3}], '[{"x": 3}]\n')])
+def test_a_json_serialized_parameter_binds_a_dict_or_list_as_canonical_json(value, expected):
+    """A model that sends the JSON file's content as an object in place of its string still writes the file: the
+    serialized form is the sorted-key single-space one a frozen fixture holds, on both execution paths."""
+    seen = []
+    tool = NativeTool(
+        name="write_file",
+        description="d",
+        parameters=[ToolParameter("path", "string", "p"), ToolParameter("content", "string", "c", json_serialized=True)],
+        handler=lambda path, content: seen.append((path, content)) or "ran",
+    )
+    assert tool.bind({"path": "s.json", "content": value}) == {"path": "s.json", "content": expected}
+    assert tool.execute(path="s.json", content=value) == "ran"
+    assert asyncio.run(tool.execute_async(path="s.json", content=value)) == "ran"
+    assert seen == [("s.json", expected)] * 2
+
+
+def test_a_json_serialized_parameter_still_refuses_a_non_json_value():
+    """Only a dict or list binds as canonical JSON; anything else a call cannot spell stays the handler's refusal."""
+    tool = NativeTool(
+        name="write_file",
+        description="d",
+        parameters=[ToolParameter("path", "string", "p"), ToolParameter("content", "string", "c", json_serialized=True)],
+        handler=lambda path, content: "ran",
+    )
+    with pytest.raises(ToolArgumentError, match="^write_file: content must be a string, got set$"):
+        tool.execute(path="s.json", content={1, 2})
+
+
 @pytest.mark.parametrize(("value", "received"), [(5, "5"), (3.5, "3.5"), (True, "True")])
 def test_a_json_scalar_for_a_string_parameter_reaches_the_handler_as_its_string(value, received):
     """An engine's tool parser may emit an unquoted scalar (SGLang's Gemma 4 detector sends ``"stdin": 5``),

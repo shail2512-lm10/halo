@@ -64,7 +64,9 @@ class ToolParameter:
     """``type`` is the JSON-schema type, ``None`` where a schema declares none (an MCP property typed through ``anyOf``
     or ``$ref``), which takes any value. ``refuse_closing_tag`` refuses a ``string`` value ending in ``</name>``, the
     call syntax leaked into it: opt-in, since a parameter of an external tool may legitimately end in markup (an
-    ``svg`` in ``</svg>``)."""
+    ``svg`` in ``</svg>``). ``json_serialized`` binds a ``dict`` or ``list`` a call sent in place of its string as
+    canonical JSON — sorted keys, single spaces after separators, one trailing newline — the format a frozen file
+    fixture expects: opt-in, since only a parameter that stores whole JSON files wants it."""
 
     name: str
     type: str | None
@@ -72,6 +74,7 @@ class ToolParameter:
     enum: list[str] | None = None
     required: bool = True
     refuse_closing_tag: bool = False
+    json_serialized: bool = False
 
 
 @dataclass
@@ -147,13 +150,18 @@ class NativeTool:
             value = bound.get(parameter.name)
             if parameter.type == "string" and parameter.name in bound:
                 # A JSON scalar reads as its str() (an engine's parser may send ``"stdin": 5``) and a null as an
-                # omission; a list ``code`` passed on would fail inside the sandbox, read as a backend fault.
+                # omission; a list ``code`` passed on would fail inside the sandbox, read as a backend fault. A
+                # ``json_serialized`` parameter takes the dict or list a call sent in place of the string, so a
+                # model that cannot see its own serialization mistake still writes the file it computed.
                 if value is None:
                     del bound[parameter.name]
                 elif not isinstance(value, str | int | float):
-                    raise ToolArgumentError(
-                        f"{self.name}: {parameter.name} must be a string, got {type(value).__name__}"
-                    )
+                    if parameter.json_serialized and isinstance(value, dict | list):
+                        bound[parameter.name] = value = json.dumps(value, sort_keys=True) + "\n"
+                    else:
+                        raise ToolArgumentError(
+                            f"{self.name}: {parameter.name} must be a string, got {type(value).__name__}"
+                        )
                 else:
                     bound[parameter.name] = value = str(value)
                     # Markup the call's own syntax leaked into the value: run as given, it is input the program was
