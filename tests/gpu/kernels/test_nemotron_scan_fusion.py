@@ -116,8 +116,11 @@ def test_state_recurrence_unit(chunks: int, head_dim: int, state_size: int, tole
     generator = torch.Generator().manual_seed(5678)
     a_cumsum = torch.randn(batch, heads, chunks, chunk, generator=generator).cuda()
     # The cumsum's last column as a strided view, the shape the scan passes the kernel, made a leaf
-    # so the check can ask for its gradient directly.
+    # so the check can ask for its gradient directly. One set of inputs for both sides: autograd.grad
+    # returns gradients without accumulating them, so the same leaves serve the fused and eager runs.
     a_last = a_cumsum[:, :, :, -1].detach().requires_grad_(True)
+    previous = torch.randn(batch, 1, heads, head_dim, state_size, generator=generator).cuda().requires_grad_(True)
+    states = torch.randn(batch, chunks, heads, head_dim, state_size, generator=generator).cuda().requires_grad_(True)
 
     def eager(a_last, previous, states):
         decay = torch.exp(nemotron_h.nemotron_modeling.segment_sum(pad(a_last, (1, 0)))).transpose(1, 3)
@@ -128,8 +131,6 @@ def test_state_recurrence_unit(chunks: int, head_dim: int, state_size: int, tole
     results = {}
     for flag in ("1", "0"):
         os.environ["HALO_FUSED_SCAN"] = flag
-        previous = torch.randn(batch, 1, heads, head_dim, state_size, generator=generator).cuda().requires_grad_(True)
-        states = torch.randn(batch, chunks, heads, head_dim, state_size, generator=generator).cuda().requires_grad_(True)
         if flag == "1":
             outputs = fused_scan.state_recurrence(a_last, previous, states)
         else:
