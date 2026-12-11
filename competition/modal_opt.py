@@ -19,6 +19,7 @@ push the branch first):
     modal run competition/modal_opt.py --task scanbench             # the scan alone, base vs head, one GPU
     modal run competition/modal_opt.py --task run --points 8192x1  # one point, base vs head
     modal run competition/modal_opt.py --task run                   # the full row, more than an hour
+    modal run competition/modal_opt.py --task measurepoint --points 8192x1  # the reproduce command, both sides
     modal run competition/modal_opt.py --task report               # the result block
     modal run competition/modal_opt.py --task profile               # the scan under the torch profiler
     modal volume get halo-opt /profiling/torch ./torch-traces       # bring the traces to the host
@@ -240,6 +241,40 @@ def gputest() -> None:
 
 @app.function(
     image=image,
+    gpu="B200:8",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret"), modal.Secret.from_name("github-secret")],
+    timeout=4 * 3600,
+)
+def measure_point(point: str) -> None:
+    """The manifest's reproduce command: one launch of the kit's `measure` at one point, once on the
+    head and once on a worktree of the base commit, as the judges run it on a clean checkout."""
+    env = dict(os.environ) | {"PYTHONDONTWRITEBYTECODE": "1"}
+    _prepare(env)
+    subprocess.run(
+        ["git", "-C", CHECKOUT, "worktree", "add", "--quiet", "--force", BASE_CHECKOUT, BASE_COMMIT],
+        check=True,
+        env=env,
+    )
+    try:
+        kit = ["python", "scripts/benchmarks/reference/compare.py", "measure", ROW, "--point", point]
+        for side, tree in (("head", CHECKOUT), ("base", BASE_CHECKOUT)):
+            print(f"[measure-point] side: {side} ({tree})")  # noqa: T201
+            subprocess.run(
+                kit,
+                check=True,
+                cwd=tree,
+                env=env | {"REF_ROOT": "/mnt/halo/reference", "PYTHONPATH": tree},
+            )
+    finally:
+        subprocess.run(
+            ["git", "-C", CHECKOUT, "worktree", "remove", "--force", BASE_CHECKOUT], check=False, env=env
+        )
+    volume.commit()
+
+
+@app.function(
+    image=image,
     gpu="B200",
     volumes={"/mnt/halo": volume},
     secrets=[modal.Secret.from_name("huggingface-secret"), modal.Secret.from_name("github-secret")],
@@ -306,5 +341,7 @@ def main(task: str = "show", points: str = "all") -> None:
         scanbench_debug.remote()
     elif task == "gputest":
         gputest.remote()
+    elif task == "measurepoint":
+        measure_point.remote(point=points)
     else:
         measure.remote(task=task, points=points)
