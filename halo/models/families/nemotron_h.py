@@ -113,8 +113,8 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
     A_cumsum = torch.cumsum(A, dim=-1)
 
     # The diagonal keeps the group axis and splits L's head axis per group, instead of materializing G once per
-    # head: the same products, one [b, c, l, s, heads] tensor fewer in the forward and in the backward. The fused
-    # path carries the same layout one step further and never materializes the decay matrix either.
+    # head: the same products, one decay tensor fewer in the forward and in the backward. The fused path carries
+    # the same layout one step further and never materializes the decay matrix either.
     if use_fused:
         # The cast-and-pad wrote B and C in the contraction's own [b, c, g, pos, n] layout, so the
         # bmm reads them as plain views; the einsum would permute-copy each operand into this form.
@@ -129,22 +129,35 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
         L_groups = L.reshape(batch, groups, heads_per_group, chunks, chunk_size, chunk_size).permute(0, 3, 4, 5, 1, 2)
         M = G[..., None] * L_groups
         del G, L
-    x_groups = x.reshape(batch, chunks, chunk_size, groups, heads_per_group, head_dim)
-    y_diag = torch.einsum("bclsgq,bcsgqp->bclgqp", M, x_groups).reshape(batch, chunks, chunk_size, heads, head_dim)
+    if use_fused:
+        # M is head-major chunked and so is x, so the diagonal contraction's bmm reads both as
+        # plain views and writes its output in the assembly's own layout.
+        y_diag = torch.bmm(
+            M.reshape(-1, chunk_size, chunk_size),
+            x.reshape(-1, chunk_size, head_dim),
+        ).reshape(batch, chunks, heads, chunk_size, head_dim)
+    else:
+        x_groups = x.reshape(batch, chunks, chunk_size, groups, heads_per_group, head_dim)
+        y_diag = torch.einsum("bclsgq,bcsgqp->bclgqp", M, x_groups).reshape(batch, chunks, chunk_size, heads, head_dim)
     del M
 
     if use_fused:
-        x_decay = fused_scan.x_decay(x, A_cumsum, chunk_size)
+        # The decay writes the states contraction's own [b, c, g, head-plane, position] layout,
+        # its bmm's first operand as a plain view; the einsum would permute-copy both operands.
+        x_decay = fused_scan.x_decay(x, A_cumsum, chunk_size, groups)
     else:
         decay = torch.exp(A_cumsum[:, :, :, -1:] - A_cumsum).permute(0, 2, 3, 1)[..., None]
-        x_decay = x * decay
-    x_decay = x_decay.reshape(batch, chunks, chunk_size, groups, heads_per_group, head_dim)
-    # The fused path's B is [batch, chunk, group, pos, state], the eager one's [batch, chunk, pos, group, state].
+        x_decay = (x * decay).reshape(batch, chunks, chunk_size, groups, heads_per_group, head_dim)
     states = (
-        torch.einsum("bcgln,bclgqp->bcgqpn", B, x_decay)
+        torch.bmm(
+            x_decay.reshape(-1, heads_per_group * head_dim, chunk_size),
+            B.reshape(-1, chunk_size, state_size),
+        )
+        .reshape(batch, chunks, groups, heads_per_group, head_dim, state_size)
+        .reshape(batch, chunks, heads, head_dim, state_size)
         if use_fused
-        else torch.einsum("bclgn,bclgqp->bcgqpn", B, x_decay)
-    ).reshape(batch, chunks, heads, head_dim, state_size)
+        else torch.einsum("bclgn,bclgqp->bcgqpn", B, x_decay).reshape(batch, chunks, heads, head_dim, state_size)
+    )
     del x_decay
 
     previous = (
@@ -164,13 +177,20 @@ def _grouped_chunk_scan(hidden_states, dt, A, B, C, chunk_size, D, dt_bias, init
         states, final_state = new_states[:, :-1], new_states[:, -1]
 
     grouped_states = states.reshape(batch, chunks, groups, heads_per_group, head_dim, state_size)
-    y_off_raw = (
-        (torch.einsum("bcgln,bcgqpn->bclgqp", C, grouped_states) if use_fused else
-         torch.einsum("bclgn,bcgqpn->bclgqp", C, grouped_states)).reshape(batch, chunks, chunk_size, heads, head_dim)
-    )
+    if use_fused:
+        # C and the states past each chunk both read as plain views, so the offset contraction
+        # writes its output in the states contraction's own group-major layout.
+        y_off_raw = torch.bmm(
+            C.reshape(-1, chunk_size, state_size),
+            grouped_states.reshape(-1, heads_per_group * head_dim, state_size).transpose(1, 2),
+        ).reshape(batch, chunks, groups, chunk_size, heads_per_group * head_dim)
+    else:
+        y_off_raw = (
+            torch.einsum("bclgn,bcgqpn->bclgqp", C, grouped_states).reshape(batch, chunks, chunk_size, heads, head_dim)
+        )
     if use_fused:
         # The assembly's kernel writes the unpadded output directly, so the slice is gone with it.
-        return fused_scan.output_assembly(y_diag, y_off_raw, residual, A_cumsum, length, chunk_size), final_state
+        return fused_scan.output_assembly(y_diag, y_off_raw, residual, A_cumsum, length, chunk_size, groups), final_state
     y_off = y_off_raw * torch.exp(A_cumsum).permute(0, 2, 3, 1)[..., None]
 
     output = (y_diag + y_off).reshape(batch, -1, heads, head_dim) + residual

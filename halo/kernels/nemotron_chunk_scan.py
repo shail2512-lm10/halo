@@ -1,8 +1,8 @@
 """Nemotron-H's Mamba-2 chunk scan, with the regions around its cuBLAS contractions fused into
-Triton kernels: the clamped-softplus dt chain, the x/D-residual pass, the decayed x, the decay-matrix
-product M, the inter-chunk state recurrence, the B/C cast-and-pad and the unpadded output assembly,
-each an autograd Function with a fused backward. ``HALO_FUSED_SCAN=0`` keeps the eager path
-everywhere; the CPU path is always eager, and ``warm_nemotron_scan_kernels`` compiles the binaries.
+Triton kernels that write the contractions' own layouts, so no operand is permute-copied into bmm
+form: the dt chain, the x/D-residual pass, the decayed x, the decay-matrix product M, the inter-chunk
+state recurrence, the B/C cast-and-pad and the unpadded output assembly, each an autograd Function
+with a fused backward. ``HALO_FUSED_SCAN=0`` keeps the eager path; the CPU path is always eager.
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ def _m_fwd(
         cs_s = tl.load(cumsum_ptr + cum_chunk_off + head * stride_ch + ss * stride_cl, mask=sm, other=0.0)
         factor = tl.where(diagonal, tl.exp(cs_l[:, None] - cs_s[None, :]), 0.0)
         tl.store(
-            m_ptr + (((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi) * heads_per_group + q,
+            m_ptr + ((batch_chunk * groups * heads_per_group + head) * chunk + ll[:, None]) * chunk + ss[None, :],
             g_tile * factor,
             mask=tile_mask,
         )
@@ -93,7 +93,7 @@ _ML = 32
 _MS = 32
 
 
-@triton.jit(do_not_specialize=["padded_rows", "heads", "head_dim", "chunk"])
+@triton.jit(do_not_specialize=["padded_rows", "heads", "head_dim", "chunk", "groups"])
 def _x_decay_fwd(
     x_ptr,
     cumsum_ptr,
@@ -102,6 +102,7 @@ def _x_decay_fwd(
     heads,
     head_dim,
     chunk,
+    groups,
     stride_cb,
     stride_ch,
     stride_cc,
@@ -111,27 +112,49 @@ def _x_decay_fwd(
 ):
     # One program per (batch, position, head block): the decay is exp(cumsum[chunk's last] - cumsum[position])
     # per head, computed where the eager path materializes it as a small tensor and multiplies in another pass.
-    # A pad position's x is zero, so its decayed value is zero without a mask.
+    # A pad position's x is zero, so its decayed value is zero without a mask. The store lands in the
+    # states contraction's own [batch, chunk, group, head-plane, position] layout, its bmm's first
+    # operand as a plain view; a group's heads share the plane's rows.
     row = tl.program_id(0).to(tl.int64)
     batch = row // padded_rows
     position = row % padded_rows
+    chunks = padded_rows // chunk
     chunk_index = position // chunk
     # The cumsum's last axis is the position within the chunk, not the absolute one.
     in_chunk = position % chunk
     cum_batch = batch * stride_cb + chunk_index * stride_cc
+    heads_per_group = heads // groups
     hh = tl.program_id(1) * HB + tl.arange(0, HB)
     hm = hh < heads
+    gg = hh // heads_per_group
+    qq = hh % heads_per_group
     dd = tl.arange(0, BD)
     dm = dd < head_dim
     mask2d = hm[:, None] & dm[None, :]
     cs_pos = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + in_chunk * stride_cl, mask=hm, other=0.0)
     cs_last = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + (chunk - 1) * stride_cl, mask=hm, other=0.0)
     decay = tl.exp(cs_last - cs_pos)
-    x_tile = tl.load(x_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
-    tl.store(out_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], x_tile * decay[:, None], mask=mask2d)
+    x_tile = tl.load(
+        x_ptr
+        + ((batch * chunks + chunk_index) * heads + hh[:, None]) * (chunk * head_dim)
+        + in_chunk * head_dim
+        + dd[None, :],
+        mask=mask2d,
+        other=0.0,
+    )
+    tl.store(
+        out_ptr
+        + (((batch * chunks + chunk_index) * groups + gg[:, None]) * heads_per_group * head_dim
+           + qq[:, None] * head_dim
+           + dd[None, :])
+        * chunk
+        + in_chunk,
+        x_tile * decay[:, None],
+        mask=mask2d,
+    )
 
 
-@triton.jit(do_not_specialize=["padded_rows", "heads", "head_dim", "chunk"])
+@triton.jit(do_not_specialize=["padded_rows", "heads", "head_dim", "chunk", "groups"])
 def _x_decay_bwd(
     grad_out_ptr,
     x_ptr,
@@ -142,6 +165,7 @@ def _x_decay_bwd(
     heads,
     head_dim,
     chunk,
+    groups,
     stride_cb,
     stride_ch,
     stride_cc,
@@ -151,24 +175,53 @@ def _x_decay_bwd(
 ):
     # x's gradient carries the decayed gradient back, and the cumsum's accumulates the per-head sum
     # of the gradient against x, which the caller splits between each position and its chunk's last.
+    # The gradient arrives in the states contraction's own layout, the store returns to the
+    # head-major chunk layout the diagonal's contraction reads.
     row = tl.program_id(0).to(tl.int64)
     batch = row // padded_rows
     position = row % padded_rows
+    chunks = padded_rows // chunk
     chunk_index = position // chunk
     # The cumsum's last axis is the position within the chunk, not the absolute one.
     in_chunk = position % chunk
     cum_batch = batch * stride_cb + chunk_index * stride_cc
+    heads_per_group = heads // groups
     hh = tl.program_id(1) * HB + tl.arange(0, HB)
     hm = hh < heads
+    gg = hh // heads_per_group
+    qq = hh % heads_per_group
     dd = tl.arange(0, BD)
     dm = dd < head_dim
     mask2d = hm[:, None] & dm[None, :]
     cs_pos = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + in_chunk * stride_cl, mask=hm, other=0.0)
     cs_last = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + (chunk - 1) * stride_cl, mask=hm, other=0.0)
     decay = tl.exp(cs_last - cs_pos)
-    grad_tile = tl.load(grad_out_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
-    x_tile = tl.load(x_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
-    tl.store(grad_x_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], grad_tile * decay[:, None], mask=mask2d)
+    grad_tile = tl.load(
+        grad_out_ptr
+        + (((batch * chunks + chunk_index) * groups + gg[:, None]) * heads_per_group * head_dim
+           + qq[:, None] * head_dim
+           + dd[None, :])
+        * chunk
+        + in_chunk,
+        mask=mask2d,
+        other=0.0,
+    )
+    x_tile = tl.load(
+        x_ptr
+        + ((batch * chunks + chunk_index) * heads + hh[:, None]) * (chunk * head_dim)
+        + in_chunk * head_dim
+        + dd[None, :],
+        mask=mask2d,
+        other=0.0,
+    )
+    tl.store(
+        grad_x_ptr
+        + ((batch * chunks + chunk_index) * heads + hh[:, None]) * (chunk * head_dim)
+        + in_chunk * head_dim
+        + dd[None, :],
+        grad_tile * decay[:, None],
+        mask=mask2d,
+    )
     tl.store(grad_cs_rows_ptr + row * heads + hh, tl.sum(grad_tile * x_tile * decay[:, None], axis=1), mask=hm)
 
 
@@ -176,9 +229,13 @@ class _XDecay(torch.autograd.Function):
     """``x_decay``'s forward and backward; the module docstring says what it replaces."""
 
     @staticmethod
-    def forward(ctx, x, a_cumsum, chunk):
-        batch, padded_rows, heads, head_dim = x.shape
-        out = torch.empty_like(x)
+    def forward(ctx, x, a_cumsum, chunk, groups):
+        batch, chunks, heads, _, head_dim = x.shape
+        padded_rows = chunks * chunk
+        heads_per_group = heads // groups
+        out = torch.empty(
+            (batch, chunks, groups, heads_per_group * head_dim, chunk), dtype=torch.float32, device=x.device
+        )
         grid = (batch * padded_rows, triton.cdiv(heads, _HB))
         _x_decay_fwd[grid](
             x,
@@ -188,6 +245,7 @@ class _XDecay(torch.autograd.Function):
             heads,
             head_dim,
             chunk,
+            groups,
             a_cumsum.stride(0),
             a_cumsum.stride(1),
             a_cumsum.stride(2),
@@ -197,13 +255,15 @@ class _XDecay(torch.autograd.Function):
         )
         ctx.save_for_backward(x, a_cumsum)
         ctx.chunk = chunk
+        ctx.groups = groups
         return out
 
     @staticmethod
     def backward(ctx, grad_out):
         x, a_cumsum = ctx.saved_tensors
-        chunk = ctx.chunk
-        batch, padded_rows, heads, head_dim = x.shape
+        chunk, groups = ctx.chunk, ctx.groups
+        batch, chunks, heads, _, head_dim = x.shape
+        padded_rows = chunks * chunk
         grad_out = grad_out.contiguous()
         grad_x = torch.empty_like(x)
         grad_cs_rows = torch.empty((batch * padded_rows, heads), dtype=torch.float32, device=x.device)
@@ -218,6 +278,7 @@ class _XDecay(torch.autograd.Function):
             heads,
             head_dim,
             chunk,
+            groups,
             a_cumsum.stride(0),
             a_cumsum.stride(1),
             a_cumsum.stride(2),
@@ -227,24 +288,23 @@ class _XDecay(torch.autograd.Function):
         )
         # decay is exp(cumsum's last - cumsum at the position): each position's cumsum takes the
         # gradient negated, and its chunk's last takes the same sum over every position added.
-        per_chunk = grad_cs_rows.view(batch, padded_rows // chunk, chunk, heads).sum(2)
-        grad_cs = -grad_cs_rows.view(batch, padded_rows // chunk, chunk, heads).permute(0, 3, 1, 2)
+        per_chunk = grad_cs_rows.view(batch, chunks, chunk, heads).sum(2)
+        grad_cs = -grad_cs_rows.view(batch, chunks, chunk, heads).permute(0, 3, 1, 2)
         grad_cs[:, :, :, -1] += per_chunk.permute(0, 2, 1)
-        return grad_x, grad_cs, None
+        return grad_x, grad_cs, None, None
 
 
-def x_decay(x, a_cumsum, chunk_size):
-    """``x`` decayed by exp(cumsum's last - cumsum at the position), flat as the states contraction reads it."""
+def x_decay(x, a_cumsum, chunk_size, groups):
+    """``x`` decayed by exp(cumsum's last - cumsum at the position), in the states contraction's own
+    [batch, chunk, group, head-plane, position] layout, its bmm's first operand as a plain view."""
     if not x.is_cuda:
         raise ValueError("The fused chunk-scan regions run on CUDA; the eager path is the CPU reference.")
-    # The scan holds x in the chunked layout; the flat layout is the same memory, read in stride.
-    x = x.reshape(x.shape[0], -1, *x.shape[-2:])
     x = x if x.is_contiguous() else x.contiguous()
     a_cumsum = a_cumsum if a_cumsum.is_contiguous() else a_cumsum.contiguous()
-    return _XDecay.apply(x, a_cumsum, chunk_size)
+    return _XDecay.apply(x, a_cumsum, chunk_size, groups)
 
 
-@triton.jit(do_not_specialize=["valid_rows", "padded_rows", "heads", "head_dim", "chunk"])
+@triton.jit(do_not_specialize=["valid_rows", "padded_rows", "heads", "head_dim", "chunk", "groups"])
 def _output_fwd(
     y_diag_ptr,
     y_off_ptr,
@@ -256,6 +316,7 @@ def _output_fwd(
     heads,
     head_dim,
     chunk,
+    groups,
     stride_cb,
     stride_ch,
     stride_cc,
@@ -265,19 +326,40 @@ def _output_fwd(
 ):
     # One program per unpadded (batch, position, head block): the diagonal and the states' offset
     # contribution, the offset's exp(cumsum) factor and the residual, one store where the eager path
-    # runs an exp, a product, two adds and the unpadded slice.
+    # runs an exp, a product, two adds and the unpadded slice. The diagonal arrives in the head-major
+    # chunk layout its bmm wrote, the offset contribution in the states contraction's group-major
+    # one, its head's plane read per group.
     row = tl.program_id(0).to(tl.int64)
     position = row % valid_rows
+    chunks = padded_rows // chunk
     # The cumsum's last axis is the position within the chunk, not the absolute one.
     cum_batch = row // valid_rows * stride_cb + position // chunk * stride_cc
     hh = tl.program_id(1) * HB + tl.arange(0, HB)
     hm = hh < heads
+    heads_per_group = heads // groups
+    gg = hh // heads_per_group
+    qq = hh % heads_per_group
     dd = tl.arange(0, BD)
     dm = dd < head_dim
     mask2d = hm[:, None] & dm[None, :]
     cs = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + position % chunk * stride_cl, mask=hm, other=0.0)
-    y_diag = tl.load(y_diag_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
-    y_off = tl.load(y_off_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
+    y_diag = tl.load(
+        y_diag_ptr
+        + ((row // valid_rows * chunks + position // chunk) * heads + hh[:, None]) * (chunk * head_dim)
+        + position % chunk * head_dim
+        + dd[None, :],
+        mask=mask2d,
+        other=0.0,
+    )
+    y_off = tl.load(
+        y_off_ptr
+        + ((row // valid_rows * chunks + position // chunk) * groups + gg[:, None]) * (chunk * heads_per_group * head_dim)
+        + position % chunk * heads_per_group * head_dim
+        + qq[:, None] * head_dim
+        + dd[None, :],
+        mask=mask2d,
+        other=0.0,
+    )
     residual = tl.load(residual_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
     tl.store(
         out_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :],
@@ -286,7 +368,7 @@ def _output_fwd(
     )
 
 
-@triton.jit(do_not_specialize=["valid_rows", "padded_rows", "heads", "head_dim", "chunk"])
+@triton.jit(do_not_specialize=["valid_rows", "padded_rows", "heads", "head_dim", "chunk", "groups"])
 def _output_bwd(
     grad_out_ptr,
     y_off_ptr,
@@ -300,6 +382,7 @@ def _output_bwd(
     heads,
     head_dim,
     chunk,
+    groups,
     stride_cb,
     stride_ch,
     stride_cc,
@@ -310,15 +393,19 @@ def _output_bwd(
     # One program per padded (batch, position, head block): the unpadded gradient flows to the
     # diagonal and the residual unchanged, to the offset contribution through exp(cumsum), and to
     # the cumsum as the per-head sum against the offset contribution; a pad position takes zeros,
-    # the slice's own backward.
+    # the slice's own backward. The gradients return in the layouts their bmms read.
     row = tl.program_id(0).to(tl.int64)
     batch = row // padded_rows
     position = row % padded_rows
+    chunks = padded_rows // chunk
     valid = position < valid_rows
     # The cumsum's last axis is the position within the chunk, not the absolute one.
     cum_batch = batch * stride_cb + position // chunk * stride_cc
     hh = tl.program_id(1) * HB + tl.arange(0, HB)
     hm = hh < heads
+    heads_per_group = heads // groups
+    gg = hh // heads_per_group
+    qq = hh % heads_per_group
     dd = tl.arange(0, BD)
     dm = dd < head_dim
     mask2d = hm[:, None] & dm[None, :]
@@ -329,10 +416,31 @@ def _output_bwd(
     )
     cs = tl.load(cumsum_ptr + cum_batch + hh * stride_ch + position % chunk * stride_cl, mask=hm, other=0.0)
     factor = tl.exp(cs)
-    y_off = tl.load(y_off_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=mask2d, other=0.0)
-    tl.store(grad_y_diag_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], grad, mask=mask2d)
+    y_off = tl.load(
+        y_off_ptr
+        + ((batch * chunks + position // chunk) * groups + gg[:, None]) * (chunk * heads_per_group * head_dim)
+        + position % chunk * heads_per_group * head_dim
+        + qq[:, None] * head_dim
+        + dd[None, :],
+        mask=mask2d,
+        other=0.0,
+    )
     tl.store(
-        grad_y_off_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], grad * factor[:, None], mask=mask2d
+        grad_y_diag_ptr
+        + ((batch * chunks + position // chunk) * heads + hh[:, None]) * (chunk * head_dim)
+        + position % chunk * head_dim
+        + dd[None, :],
+        grad,
+        mask=mask2d,
+    )
+    tl.store(
+        grad_y_off_ptr
+        + ((batch * chunks + position // chunk) * groups + gg[:, None]) * (chunk * heads_per_group * head_dim)
+        + position % chunk * heads_per_group * head_dim
+        + qq[:, None] * head_dim
+        + dd[None, :],
+        grad * factor[:, None],
+        mask=mask2d,
     )
     tl.store(grad_residual_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], grad, mask=mask2d)
     tl.store(grad_cs_rows_ptr + row * heads + hh, tl.sum(grad * y_off * factor[:, None], axis=1), mask=hm)
@@ -342,8 +450,9 @@ class _OutputAssembly(torch.autograd.Function):
     """``output_assembly``'s forward and backward; the module docstring says what it replaces."""
 
     @staticmethod
-    def forward(ctx, y_diag, y_off_raw, residual, a_cumsum, valid_rows, chunk):
-        batch, padded_rows, heads, head_dim = y_diag.shape
+    def forward(ctx, y_diag, y_off_raw, residual, a_cumsum, valid_rows, chunk, groups):
+        batch, chunks, heads, _, head_dim = y_diag.shape
+        padded_rows = chunks * chunk
         out = torch.empty((batch, valid_rows, heads, head_dim), dtype=torch.float32, device=y_diag.device)
         grid = (batch * valid_rows, triton.cdiv(heads, _HB))
         _output_fwd[grid](
@@ -357,6 +466,7 @@ class _OutputAssembly(torch.autograd.Function):
             heads,
             head_dim,
             chunk,
+            groups,
             a_cumsum.stride(0),
             a_cumsum.stride(1),
             a_cumsum.stride(2),
@@ -365,18 +475,21 @@ class _OutputAssembly(torch.autograd.Function):
             HB=_HB,
         )
         ctx.save_for_backward(y_off_raw, a_cumsum)
-        ctx.assembly_dims = (valid_rows, padded_rows, heads, head_dim, chunk)
+        ctx.assembly_dims = (valid_rows, padded_rows, heads, head_dim, chunk, groups, batch, chunks)
         return out
 
     @staticmethod
     def backward(ctx, grad_out):
         y_off_raw, a_cumsum = ctx.saved_tensors
-        valid_rows, padded_rows, heads, head_dim, chunk = ctx.assembly_dims
-        batch = y_off_raw.shape[0]
+        valid_rows, padded_rows, heads, head_dim, chunk, groups, batch, chunks = ctx.assembly_dims
         grad_out = grad_out.contiguous()
-        grad_y_diag = torch.empty((batch, padded_rows, heads, head_dim), dtype=torch.float32, device=y_off_raw.device)
-        grad_y_off = torch.empty_like(grad_y_diag)
-        grad_residual = torch.empty_like(grad_y_diag)
+        # The gradients return in the layouts their contractions read: the diagonal head-major
+        # chunked, the offset contribution group-major as the states contraction wrote it.
+        grad_y_diag = torch.empty((batch, chunks, heads, chunk, head_dim), dtype=torch.float32, device=y_off_raw.device)
+        grad_y_off = torch.empty(
+            (batch, chunks, groups, (heads // groups) * head_dim, chunk), dtype=torch.float32, device=y_off_raw.device
+        )
+        grad_residual = torch.empty((batch, padded_rows, heads, head_dim), dtype=torch.float32, device=y_off_raw.device)
         grad_cs_rows = torch.empty((batch * padded_rows, heads), dtype=torch.float32, device=y_off_raw.device)
         grid = (batch * padded_rows, triton.cdiv(heads, _HB))
         _output_bwd[grid](
@@ -392,6 +505,7 @@ class _OutputAssembly(torch.autograd.Function):
             heads,
             head_dim,
             chunk,
+            groups,
             a_cumsum.stride(0),
             a_cumsum.stride(1),
             a_cumsum.stride(2),
@@ -400,18 +514,19 @@ class _OutputAssembly(torch.autograd.Function):
             HB=_HB,
         )
         grad_cs = grad_cs_rows.view(batch, padded_rows // chunk, chunk, heads).permute(0, 3, 1, 2)
-        return grad_y_diag, grad_y_off, grad_residual, grad_cs, None, None
+        return grad_y_diag, grad_y_off, grad_residual, grad_cs, None, None, None
 
 
-def output_assembly(y_diag, y_off_raw, residual, a_cumsum, valid_rows, chunk_size):
-    """The scan's output, unpadded: the diagonal, the offset contribution times its decay, and the residual."""
+def output_assembly(y_diag, y_off_raw, residual, a_cumsum, valid_rows, chunk_size, groups):
+    """The scan's output, unpadded: the diagonal, the offset contribution times its decay, and the
+    residual. The kernels read the contractions' own layouts, so no operand is first copied flat."""
     if not y_diag.is_cuda:
         raise ValueError("The fused chunk-scan regions run on CUDA; the eager path is the CPU reference.")
-    y_diag = y_diag.reshape(y_diag.shape[0], -1, *y_diag.shape[-2:]).contiguous()
-    y_off_raw = y_off_raw.reshape(y_off_raw.shape[0], -1, *y_off_raw.shape[-2:]).contiguous()
+    y_diag = y_diag if y_diag.is_contiguous() else y_diag.contiguous()
+    y_off_raw = y_off_raw if y_off_raw.is_contiguous() else y_off_raw.contiguous()
     residual = residual if residual.is_contiguous() else residual.contiguous()
     a_cumsum = a_cumsum if a_cumsum.is_contiguous() else a_cumsum.contiguous()
-    return _OutputAssembly.apply(y_diag, y_off_raw, residual, a_cumsum, valid_rows, chunk_size)
+    return _OutputAssembly.apply(y_diag, y_off_raw, residual, a_cumsum, valid_rows, chunk_size, groups)
 
 
 @triton.jit(do_not_specialize=["chunks", "groups", "heads_per_group", "chunk"])
@@ -455,8 +570,7 @@ def _m_bwd_g(
         factor = tl.where(diagonal, tl.exp(cs_l[:, None] - cs_s[None, :]), 0.0)
         grad_m_tile = tl.load(
             grad_m_ptr
-            + (((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi) * heads_per_group
-            + q,
+            + ((batch_chunk * groups * heads_per_group + head) * chunk + ll[:, None]) * chunk + ss[None, :],
             mask=tile_mask,
             other=0.0,
         )
@@ -512,8 +626,7 @@ def _m_bwd_cs(
                 factor = tl.where(ss[None, :] <= ll[:, None], tl.exp(cs_l[:, None] - cs_s[None, :]), 0.0)
                 grad_m_tile = tl.load(
                     grad_m_ptr
-                    + (((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi) * heads_per_group
-                    + q,
+                    + ((batch_chunk * groups * heads_per_group + head) * chunk + ll[:, None]) * chunk + ss[None, :],
                     mask=tile_mask,
                     other=0.0,
                 )
@@ -538,8 +651,7 @@ def _m_bwd_cs(
                 factor = tl.where(ss[None, :] <= ll[:, None], tl.exp(cs_l[:, None] - cs_s[None, :]), 0.0)
                 grad_m_tile = tl.load(
                     grad_m_ptr
-                    + (((batch_chunk * chunk + ll[:, None]) * chunk + ss[None, :]) * groups + gi) * heads_per_group
-                    + q,
+                    + ((batch_chunk * groups * heads_per_group + head) * chunk + ll[:, None]) * chunk + ss[None, :],
                     mask=tile_mask,
                     other=0.0,
                 )
@@ -558,7 +670,7 @@ class _MProducer(torch.autograd.Function):
     @staticmethod
     def forward(ctx, g, a_cumsum, groups, heads_per_group, chunk):
         batch, chunks = g.shape[:2]
-        m = torch.empty((batch, chunks, chunk, chunk, groups, heads_per_group), dtype=torch.float32, device=g.device)
+        m = torch.empty((batch, chunks, groups * heads_per_group, chunk, chunk), dtype=torch.float32, device=g.device)
         grid = (batch * chunks * groups, triton.cdiv(chunk, _ML) * triton.cdiv(chunk, _MS))
         _m_fwd[grid](
             g,
@@ -786,7 +898,7 @@ def dt_chain(dt, dt_bias, a, dt_softplus, dt_limit, chunk_size):
     return _DtChain.apply(dt, dt_bias, a, bool(dt_softplus), float(dt_limit[0]), float(dt_limit[1]), chunk_size)
 
 
-@triton.jit(do_not_specialize=["valid_rows", "padded_rows", "heads", "head_dim"])
+@triton.jit(do_not_specialize=["valid_rows", "padded_rows", "heads", "head_dim", "chunk"])
 def _x_residual_fwd(
     hidden_ptr,
     dt_ptr,
@@ -797,6 +909,7 @@ def _x_residual_fwd(
     padded_rows,
     heads,
     head_dim,
+    chunk,
     stride_hb,
     stride_hl,
     stride_hh,
@@ -804,10 +917,12 @@ def _x_residual_fwd(
     HB: tl.constexpr,
 ):
     # One program per (batch, position, head block). The pad positions load nothing and write zeros,
-    # so the chunk layout the contractions read needs no eager pad.
+    # so the chunk layout the contractions read needs no eager pad. ``x`` lands in the head-major
+    # chunk layout the diagonal contraction's bmm reads as a plain view.
     row = tl.program_id(0).to(tl.int64)
     batch = row // padded_rows
     position = row % padded_rows
+    chunks = padded_rows // chunk
     valid = position < valid_rows
     hh = tl.program_id(1) * HB + tl.arange(0, HB)
     hm = hh < heads
@@ -823,7 +938,10 @@ def _x_residual_fwd(
     d = tl.load(d_ptr + hh, mask=hm, other=0.0).to(tl.float32)
     store_mask = hm[:, None] & dm[None, :]
     tl.store(
-        x_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :],
+        x_ptr
+        + ((batch * chunks + position // chunk) * heads + hh[:, None]) * (chunk * head_dim)
+        + position % chunk * head_dim
+        + dd[None, :],
         hidden * dt[:, None],
         mask=store_mask,
     )
@@ -834,7 +952,7 @@ def _x_residual_fwd(
     )
 
 
-@triton.jit(do_not_specialize=["valid_rows", "padded_rows", "heads", "head_dim"])
+@triton.jit(do_not_specialize=["valid_rows", "padded_rows", "heads", "head_dim", "chunk"])
 def _x_residual_bwd(
     grad_x_ptr,
     grad_residual_ptr,
@@ -845,6 +963,7 @@ def _x_residual_bwd(
     padded_rows,
     heads,
     head_dim,
+    chunk,
     stride_hb,
     stride_hl,
     stride_hh,
@@ -852,10 +971,12 @@ def _x_residual_bwd(
     HB: tl.constexpr,
 ):
     # ``hidden``'s gradient carries both products' gradients back through their factors, one pass
-    # over the padded layout whose store keeps to the valid positions.
+    # over the padded layout whose store keeps to the valid positions. ``grad_x`` arrives in the
+    # head-major chunk layout the forward wrote.
     row = tl.program_id(0).to(tl.int64)
     batch = row // padded_rows
     position = row % padded_rows
+    chunks = padded_rows // chunk
     valid = position < valid_rows
     hh = tl.program_id(1) * HB + tl.arange(0, HB)
     hm = hh < heads
@@ -863,7 +984,12 @@ def _x_residual_bwd(
     dm = dd < head_dim
     load_mask = hm[:, None] & dm[None, :]
     grad_x = tl.load(
-        grad_x_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=load_mask, other=0.0
+        grad_x_ptr
+        + ((batch * chunks + position // chunk) * heads + hh[:, None]) * (chunk * head_dim)
+        + position % chunk * head_dim
+        + dd[None, :],
+        mask=load_mask,
+        other=0.0,
     )
     grad_residual = tl.load(
         grad_residual_ptr + row * heads * head_dim + hh[:, None] * head_dim + dd[None, :], mask=load_mask, other=0.0
@@ -878,7 +1004,7 @@ def _x_residual_bwd(
     )
 
 
-@triton.jit(do_not_specialize=["valid_rows", "padded_rows", "heads", "head_dim"])
+@triton.jit(do_not_specialize=["valid_rows", "padded_rows", "heads", "head_dim", "chunk"])
 def _x_grad_dt_d(
     grad_x_ptr,
     grad_residual_ptr,
@@ -889,6 +1015,7 @@ def _x_grad_dt_d(
     padded_rows,
     heads,
     head_dim,
+    chunk,
     stride_hb,
     stride_hl,
     stride_hh,
@@ -901,7 +1028,7 @@ def _x_grad_dt_d(
     row = tl.program_id(0).to(tl.int64)
     batch = row // valid_rows
     position = row % valid_rows
-    padded_row = batch * padded_rows + position
+    chunks = padded_rows // chunk
     for h0 in tl.range(0, heads, HB):
         hh = h0 + tl.arange(0, HB)
         hm = hh < heads
@@ -909,7 +1036,10 @@ def _x_grad_dt_d(
         dm = dd < head_dim
         mask2d = hm[:, None] & dm[None, :]
         grad_x = tl.load(
-            grad_x_ptr + padded_row * heads * head_dim + hh[:, None] * head_dim + dd[None, :],
+            grad_x_ptr
+            + ((batch * chunks + position // chunk) * heads + hh[:, None]) * (chunk * head_dim)
+            + position % chunk * head_dim
+            + dd[None, :],
             mask=mask2d,
             other=0.0,
         )
@@ -947,6 +1077,7 @@ class _XResidual(torch.autograd.Function):
             padded_rows,
             heads,
             head_dim,
+            chunk_size,
             hidden.stride(0),
             hidden.stride(1),
             hidden.stride(2),
@@ -955,12 +1086,14 @@ class _XResidual(torch.autograd.Function):
         )
         ctx.save_for_backward(hidden, dt_proc, d)
         ctx.padded_rows = padded_rows
+        ctx.chunk_size = chunk_size
         return x, residual
 
     @staticmethod
     def backward(ctx, grad_x, grad_residual):
         hidden, dt_proc, d = ctx.saved_tensors
         batch, valid_rows, heads, head_dim = hidden.shape
+        chunk_size = ctx.chunk_size
         grad_x = grad_x.contiguous()
         grad_residual = torch.zeros_like(grad_x) if grad_residual is None else grad_residual.contiguous()
         grad_hidden = torch.empty_like(hidden)
@@ -975,6 +1108,7 @@ class _XResidual(torch.autograd.Function):
             ctx.padded_rows,
             heads,
             head_dim,
+            chunk_size,
             hidden.stride(0),
             hidden.stride(1),
             hidden.stride(2),
@@ -995,6 +1129,7 @@ class _XResidual(torch.autograd.Function):
                 ctx.padded_rows,
                 heads,
                 head_dim,
+                chunk_size,
                 hidden.stride(0),
                 hidden.stride(1),
                 hidden.stride(2),
@@ -1023,8 +1158,9 @@ def x_residual(hidden, dt_proc, d, chunk_size):
     batch, valid_rows, heads, head_dim = hidden.shape
     x, residual = _XResidual.apply(hidden, dt_proc, d, chunk_size)
     padded_rows, chunks = chunk_pad(valid_rows, chunk_size)
-    # ``x`` chunked, as the contractions read it; ``residual`` flat, as the tail's add reads it.
-    return x.view(batch, chunks, chunk_size, heads, head_dim), residual
+    # ``x`` in the diagonal contraction's head-major chunk layout, as its bmm reads it;
+    # ``residual`` flat, as the tail's add reads it.
+    return x.view(batch, chunks, heads, chunk_size, head_dim), residual
 
 
 @triton.jit(do_not_specialize=["valid_rows", "padded_rows", "trailing", "state", "chunk"])
@@ -1331,6 +1467,7 @@ def warm_nemotron_scan_kernels(device: torch.device) -> None:
             padded_rows,
             heads,
             head_dim,
+            chunk,
             hidden.stride(0),
             hidden.stride(1),
             hidden.stride(2),
@@ -1349,6 +1486,7 @@ def warm_nemotron_scan_kernels(device: torch.device) -> None:
             padded_rows,
             heads,
             head_dim,
+            chunk,
             hidden.stride(0),
             hidden.stride(1),
             hidden.stride(2),
@@ -1359,10 +1497,10 @@ def warm_nemotron_scan_kernels(device: torch.device) -> None:
     # covers every dtype.
     chunks, groups, heads_per_group = 1, 2, 2
     a_cumsum = like((batch, groups * heads_per_group, chunks, chunk), torch.float32)
-    g = like((batch, chunks, chunk, chunk, groups), torch.float32)
+    g = like((batch, chunks, groups, chunk, chunk), torch.float32)
     with torch.no_grad():
         m_producer(g, a_cumsum, groups, heads_per_group, chunk)
-    grad_m = torch.empty((batch, chunks, chunk, chunk, groups, heads_per_group), dtype=torch.float32, device=device)
+    grad_m = torch.empty((batch, chunks, groups * heads_per_group, chunk, chunk), dtype=torch.float32, device=device)
     grad_g = torch.empty_like(g)
     tiles = triton.cdiv(chunk, _ML) * triton.cdiv(chunk, _MS)
     _m_bwd_g[(batch * chunks * groups, tiles)](
@@ -1404,9 +1542,11 @@ def warm_nemotron_scan_kernels(device: torch.device) -> None:
     # valid_rows=5 with chunk=4 pads to 8, the same odd-length shape the scan's own paths exercise.
     padded_warm, chunks_warm = chunk_pad(valid_rows, chunk)
     a_cumsum_warm = torch.zeros((batch, groups * heads_per_group, chunks_warm, chunk), dtype=torch.float32, device=device)
-    x_warm = torch.empty((batch, padded_warm, groups * heads_per_group, head_dim), dtype=torch.float32, device=device)
+    x_warm = torch.empty(
+        (batch, chunks_warm, groups * heads_per_group, chunk, head_dim), dtype=torch.float32, device=device
+    )
     with torch.no_grad():
-        x_decay(x_warm, a_cumsum_warm, chunk)
+        x_decay(x_warm, a_cumsum_warm, chunk, groups)
         output_assembly(
             x_warm,
             x_warm,
@@ -1414,6 +1554,7 @@ def warm_nemotron_scan_kernels(device: torch.device) -> None:
             a_cumsum_warm,
             valid_rows,
             chunk,
+            groups,
         )
     grad_x_warm = torch.empty_like(x_warm)
     grad_cs_rows = torch.empty((batch * padded_warm, groups * heads_per_group), dtype=torch.float32, device=device)
@@ -1427,6 +1568,7 @@ def warm_nemotron_scan_kernels(device: torch.device) -> None:
         groups * heads_per_group,
         head_dim,
         chunk,
+        groups,
         a_cumsum_warm.stride(0),
         a_cumsum_warm.stride(1),
         a_cumsum_warm.stride(2),
@@ -1451,6 +1593,7 @@ def warm_nemotron_scan_kernels(device: torch.device) -> None:
         groups * heads_per_group,
         head_dim,
         chunk,
+        groups,
         a_cumsum_warm.stride(0),
         a_cumsum_warm.stride(1),
         a_cumsum_warm.stride(2),

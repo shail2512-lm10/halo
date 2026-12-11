@@ -138,7 +138,9 @@ def _debug_x_residual() -> None:
         d = torch.randn(heads, generator=generator).cuda()
         hidden = hidden.requires_grad_(True)
         x, residual = fused_scan.x_residual(hidden, dt_proc, d, chunk)
-        x_flat = x.reshape(batch, -1, heads, head_dim)
+        # x is head-major chunked; the rows view puts the position axis back where the eager
+        # reference builds it.
+        x_flat = x.permute(0, 1, 3, 2, 4).reshape(batch, -1, heads, head_dim)
         grad = torch.autograd.grad(x.float().pow(2).sum() + residual.float().pow(2).sum(), hidden)[0]
 
         hidden_eager = hidden.detach().clone().requires_grad_(True)
