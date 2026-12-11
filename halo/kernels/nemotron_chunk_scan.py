@@ -1080,17 +1080,22 @@ class _CastPad(torch.autograd.Function):
         ctx.save_for_backward(src)
         ctx.valid_rows = valid_rows
         ctx.padded_rows = padded_rows
+        ctx.groups = groups
+        ctx.state = state
+        ctx.chunk_size = chunk_size
         return out
 
     @staticmethod
     def backward(ctx, grad_out):
         (src,) = ctx.saved_tensors
         batch = src.shape[0]
-        trailing = src.shape[2] * src.shape[3]
-        # The contraction layout back to the rows: one materialization from the group-major order,
-        # then the same slice and cast the old backward made.
+        trailing = ctx.groups * ctx.state
+        # The kernel wrote the contraction's [batch, chunk, group, position, state] order, and the
+        # gradient arrives flat in that memory: back to row order, then the same slice and cast the
+        # old backward made.
         grad = (
-            grad_out.permute(0, 1, 3, 2, 4)
+            grad_out.reshape(batch, -1, ctx.groups, ctx.chunk_size, ctx.state)
+            .permute(0, 1, 3, 2, 4)
             .reshape(batch, ctx.padded_rows, trailing)[:, : ctx.valid_rows]
         )
         return grad.reshape(src.shape).to(src.dtype), None
