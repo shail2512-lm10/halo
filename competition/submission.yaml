@@ -197,6 +197,7 @@ artifacts:
   - "competition/lcb-results/trained-swarm-44.json"
 agents:
   - {name: "Codex", model: "gpt-6.2-astra"}          # coding agents used: - {name: "Claude Code", model: "..."}
+  - {name: "Vibe CLI", model: "glm-5.3"}
 notes: "Five training blocks on H200 nodes; the selected checkpoint is block 4 step 5 by the frozen development split. The held-out LiveCodeBench comparison measured all twelve conditions (base and trained, solo and swarm, seeds 42/43/44) on one H200 replica per arm with the pinned scorer; the swarm training gain is 0.446 with a 95 percent bootstrap interval of [0.383, 0.509], and per-seed head-to-head comparisons give 235 wins and 1 loss over 525 paired problems."
 limitations: "Supplemental scores use a frozen subset of each suite. Gaia2 and WildClawBench require a separate evaluation host with their official runtimes and judge credentials."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
