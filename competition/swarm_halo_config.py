@@ -108,7 +108,10 @@ def prepare_native_config(
         "steps_per_generation": TEAMS_PER_PROBLEM, "gradient_accumulation_steps": TEAMS_PER_PROBLEM,
         "loss_type": "dapo", "scale_rewards": "batch", "beta": 0.0, "epsilon": 0.2,
         "gradient_checkpointing": True, "gradient_checkpointing_kwargs": {"use_reentrant": False},
-        "fsdp_reshard_after_forward": True, "learning_rate": 1e-6, "lr_scheduler_type": "constant",
+        # Half of the original 1e-6: block three's later updates degraded the tool-call emission
+        # format (long failed episodes concentrate negative advantage on the shared call scaffolding),
+        # so later blocks take gentler steps and keep every step-1 checkpoint as a fallback.
+        "fsdp_reshard_after_forward": True, "learning_rate": 5e-7, "lr_scheduler_type": "constant",
         "max_steps": steps, "zero_gradient_round_limit": 2, "logging_steps": 1,
         "output_dir": str(output / "checkpoints"), "save_strategy": "steps", "save_steps": steps,
         "save_total_limit": None if steps <= 2 else 2,
