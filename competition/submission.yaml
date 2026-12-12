@@ -54,11 +54,11 @@ base_commit: "db5cca3f2f529557a50dc9c76d116469dfbbdb32"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: 'bash competition/swarm_eval_local.sh "${HALO_EVAL_OUT:?}" "${HALO_EVAL_CHECKPOINT:?}" swarm "${HALO_EVAL_SEED:?}" --revision "${HALO_EVAL_REVISION:?}"'
+  config: "competition/swarm_data_evaluation.json" # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 65     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,18 +68,30 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "LiveCodeBench pass@1 on the frozen 175-problem held-out set"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "pass@1"
+  baseline: 0.1581    # headline number WITHOUT your change (base commit, or the base model)
+  value: 0.6038       # the same WITH it
+  repeats: 3     # how many times you measured each side. At least 3.
+  seed: "42,43,44"
+  conditions: "Base and trained arms run the same swarm workflow at the same generation budget with the pinned scorer and bubblewrap grading; solo arms measured alongside; bootstrap interval of the swarm training gain [0.383, 0.509]"    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points:
+    - {label: "seed 42, swarm", baseline: 0.1943, value: 0.6057}
+    - {label: "seed 43, swarm", baseline: 0.1314, value: 0.5829}
+    - {label: "seed 44, swarm", baseline: 0.1486, value: 0.6229}
+    - {label: "seed 42, solo", baseline: 0.1429, value: 0.6343}
+    - {label: "seed 43, solo", baseline: 0.1486, value: 0.6229}
+    - {label: "seed 44, solo", baseline: 0.1657, value: 0.6057}
+    - {label: "easy, swarm", baseline: 0.5349, value: 0.9845}
+    - {label: "medium, swarm", baseline: 0.0897, value: 0.7051}
+    - {label: "hard, swarm", baseline: 0.0, value: 0.3333}
+    - {label: "easy, solo", baseline: 0.5581, value: 1.0}
+    - {label: "medium, solo", baseline: 0.0513, value: 0.7308}
+    - {label: "hard, solo", baseline: 0.0, value: 0.3458}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -104,11 +116,14 @@ optimization:
 finetune:
   checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
+  recipe: "competition/swarm_halo_config.py"            # path of the Halo config you trained with
+  command: 'MODAL_PROFILE=flashinfer-kernelcomp MODAL_ENVIRONMENT=main modal run -m competition.swarm_halo_modal::main --run-id swarm-block5-20261212-034217 --problems "$(paste -sd, /tmp/swarm-v4-training-ids.txt)" --start-checkpoint swarm-native-swarm-block4-20261212-012528-step-5 --calibration-file /tmp/swarm-frozen-calibration.json --mixture-file competition/swarm_block5_training.json --data /mnt/halo/swarm/data-synthetic-search-v4 --preflight /mnt/halo/swarm/reference-synthetic-search-v4/preflight.json'           # the training command you ran. Its seed goes in result.seed.
   dataset: ""           # where your FULL training dataset is, on HuggingFace
   dataset_code: "competition/swarm_mixed_data.py" # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
+  generated_with:    # models that generated the data, each as "<service>: <model>"
+    - "baseten: openai/gpt-oss-120b"
+    - "nebius: zai-org/GLM-5.4"
+    - "baseten: moonshotai/Kimi-K3.1-Pro"
   eval_command: 'bash competition/swarm_eval_local.sh "${HALO_EVAL_OUT:?}" "${HALO_EVAL_CHECKPOINT:?}" swarm "${HALO_EVAL_SEED:?}" --revision "${HALO_EVAL_REVISION:?}"'
   eval_data: "https://huggingface.co/datasets/livecodebench/code_generation_lite/tree/0fe84c3912ea0c4d4a78037083943e8f0c4dd505"
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
@@ -167,9 +182,22 @@ artifacts:
   - "competition/swarm_eval_subsets.json"
   - "competition/swarm_eval_gaia_fixtures.json"
   - "competition/swarm_eval_wildclaw_fixtures.json"
+  - "competition/lcb-results/matched-report.json"
+  - "competition/lcb-results/base-solo-42.json"
+  - "competition/lcb-results/base-swarm-42.json"
+  - "competition/lcb-results/trained-solo-42.json"
+  - "competition/lcb-results/trained-swarm-42.json"
+  - "competition/lcb-results/base-solo-43.json"
+  - "competition/lcb-results/base-swarm-43.json"
+  - "competition/lcb-results/trained-solo-43.json"
+  - "competition/lcb-results/trained-swarm-43.json"
+  - "competition/lcb-results/base-solo-44.json"
+  - "competition/lcb-results/base-swarm-44.json"
+  - "competition/lcb-results/trained-solo-44.json"
+  - "competition/lcb-results/trained-swarm-44.json"
 agents:
   - {name: "Codex", model: "gpt-6.2-astra"}          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: "The mixed dataset passed reference checks. The base-model pilot fell short of the mixed-reward threshold. Full training and held-out scores are pending."
+notes: "Five training blocks on H200 nodes; the selected checkpoint is block 4 step 5 by the frozen development split. The held-out LiveCodeBench comparison measured all twelve conditions (base and trained, solo and swarm, seeds 42/43/44) on one H200 replica per arm with the pinned scorer; the swarm training gain is 0.446 with a 95 percent bootstrap interval of [0.383, 0.509], and per-seed head-to-head comparisons give 235 wins and 1 loss over 525 paired problems."
 limitations: "Supplemental scores use a frozen subset of each suite. Gaia2 and WildClawBench require a separate evaluation host with their official runtimes and judge credentials."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.

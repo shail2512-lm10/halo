@@ -1,0 +1,234 @@
+{
+  "overall": {
+    "problems": 175,
+    "pass_at_1": {
+      "base_solo": 0.15238095238095237,
+      "base_swarm": 0.1580952380952381,
+      "trained_solo": 0.6209523809523809,
+      "trained_swarm": 0.6038095238095238
+    },
+    "per_seed": {
+      "42": {
+        "wins": 72,
+        "losses": 0,
+        "ties": 103,
+        "pass_at_1": {
+          "base_solo": 0.14285714285714285,
+          "base_swarm": 0.19428571428571428,
+          "trained_solo": 0.6342857142857142,
+          "trained_swarm": 0.6057142857142858
+        }
+      },
+      "43": {
+        "wins": 80,
+        "losses": 1,
+        "ties": 94,
+        "pass_at_1": {
+          "base_solo": 0.14857142857142858,
+          "base_swarm": 0.13142857142857142,
+          "trained_solo": 0.6228571428571429,
+          "trained_swarm": 0.5828571428571429
+        }
+      },
+      "44": {
+        "wins": 83,
+        "losses": 0,
+        "ties": 92,
+        "pass_at_1": {
+          "base_solo": 0.1657142857142857,
+          "base_swarm": 0.14857142857142858,
+          "trained_solo": 0.6057142857142858,
+          "trained_swarm": 0.6228571428571429
+        }
+      }
+    },
+    "training_gain": {
+      "mean": 0.44571428571428573,
+      "interval_95": [
+        0.38285714285714284,
+        0.5085714285714286
+      ]
+    },
+    "collaboration_change": {
+      "mean": -0.022857142857142857,
+      "interval_95": [
+        -0.05714285714285714,
+        0.013333333333333332
+      ]
+    }
+  },
+  "easy": {
+    "problems": 43,
+    "pass_at_1": {
+      "base_solo": 0.5581395348837209,
+      "base_swarm": 0.5348837209302325,
+      "trained_solo": 1,
+      "trained_swarm": 0.9844961240310077
+    },
+    "per_seed": {
+      "42": {
+        "wins": 16,
+        "losses": 0,
+        "ties": 27,
+        "pass_at_1": {
+          "base_solo": 0.5581395348837209,
+          "base_swarm": 0.627906976744186,
+          "trained_solo": 1,
+          "trained_swarm": 1
+        }
+      },
+      "43": {
+        "wins": 22,
+        "losses": 1,
+        "ties": 20,
+        "pass_at_1": {
+          "base_solo": 0.5116279069767442,
+          "base_swarm": 0.46511627906976744,
+          "trained_solo": 1,
+          "trained_swarm": 0.9534883720930233
+        }
+      },
+      "44": {
+        "wins": 21,
+        "losses": 0,
+        "ties": 22,
+        "pass_at_1": {
+          "base_solo": 0.6046511627906976,
+          "base_swarm": 0.5116279069767442,
+          "trained_solo": 1,
+          "trained_swarm": 1
+        }
+      }
+    },
+    "training_gain": {
+      "mean": 0.4496124031007752,
+      "interval_95": [
+        0.33333333333333337,
+        0.5736434108527132
+      ]
+    },
+    "collaboration_change": {
+      "mean": 0.007751937984496121,
+      "interval_95": [
+        -0.06976744186046513,
+        0.08527131782945736
+      ]
+    }
+  },
+  "hard": {
+    "problems": 80,
+    "pass_at_1": {
+      "base_solo": 0,
+      "base_swarm": 0,
+      "trained_solo": 0.3458333333333333,
+      "trained_swarm": 0.3333333333333333
+    },
+    "per_seed": {
+      "42": {
+        "wins": 27,
+        "losses": 0,
+        "ties": 53,
+        "pass_at_1": {
+          "base_solo": 0,
+          "base_swarm": 0,
+          "trained_solo": 0.3875,
+          "trained_swarm": 0.3375
+        }
+      },
+      "43": {
+        "wins": 25,
+        "losses": 0,
+        "ties": 55,
+        "pass_at_1": {
+          "base_solo": 0,
+          "base_swarm": 0,
+          "trained_solo": 0.35,
+          "trained_swarm": 0.3125
+        }
+      },
+      "44": {
+        "wins": 28,
+        "losses": 0,
+        "ties": 52,
+        "pass_at_1": {
+          "base_solo": 0,
+          "base_swarm": 0,
+          "trained_solo": 0.3,
+          "trained_swarm": 0.35
+        }
+      }
+    },
+    "training_gain": {
+      "mean": 0.3333333333333333,
+      "interval_95": [
+        0.24583333333333335,
+        0.4291666666666667
+      ]
+    },
+    "collaboration_change": {
+      "mean": -0.0125,
+      "interval_95": [
+        -0.0625,
+        0.0375
+      ]
+    }
+  },
+  "medium": {
+    "problems": 52,
+    "pass_at_1": {
+      "base_solo": 0.05128205128205128,
+      "base_swarm": 0.08974358974358974,
+      "trained_solo": 0.7307692307692307,
+      "trained_swarm": 0.7051282051282052
+    },
+    "per_seed": {
+      "42": {
+        "wins": 29,
+        "losses": 0,
+        "ties": 23,
+        "pass_at_1": {
+          "base_solo": 0.019230769230769232,
+          "base_swarm": 0.1346153846153846,
+          "trained_solo": 0.7115384615384616,
+          "trained_swarm": 0.6923076923076923
+        }
+      },
+      "43": {
+        "wins": 33,
+        "losses": 0,
+        "ties": 19,
+        "pass_at_1": {
+          "base_solo": 0.07692307692307693,
+          "base_swarm": 0.057692307692307696,
+          "trained_solo": 0.7307692307692307,
+          "trained_swarm": 0.6923076923076923
+        }
+      },
+      "44": {
+        "wins": 34,
+        "losses": 0,
+        "ties": 18,
+        "pass_at_1": {
+          "base_solo": 0.057692307692307696,
+          "base_swarm": 0.07692307692307693,
+          "trained_solo": 0.75,
+          "trained_swarm": 0.7307692307692307
+        }
+      }
+    },
+    "training_gain": {
+      "mean": 0.6153846153846154,
+      "interval_95": [
+        0.5,
+        0.7243589743589743
+      ]
+    },
+    "collaboration_change": {
+      "mean": -0.0641025641025641,
+      "interval_95": [
+        -0.1346153846153846,
+        -0.006410256410256409
+      ]
+    }
+  }
+}
