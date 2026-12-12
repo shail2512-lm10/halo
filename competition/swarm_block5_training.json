@@ -1,0 +1,53 @@
+{
+  "extra_families": [
+    "service",
+    "terminal"
+  ],
+  "block": [
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "service",
+    "terminal"
+  ],
+  "blocks": 1,
+  "optimizer_steps": 5,
+  "priority_problems": [
+    "authored:warehouse-pick-queue",
+    "authored:helpdesk-assignment-revisions",
+    "authored:points-ledger-reversals",
+    "authored:floor-box-routing",
+    "authored:regional-revenue-threshold",
+    "authored:user-traffic-quota",
+    "authored:department-hours-join",
+    "authored:manual-page-window",
+    "authored:lcg-regime-reset-accumulator",
+    "authored:lcg-window-max-threshold",
+    "authored:field-plot-water-fill",
+    "authored:museum-key-route",
+    "codeforces:1162B",
+    "authored:parade-rotation-score",
+    "authored:poster-ink",
+    "authored:pottery-firing",
+    "authored:rental-coupons",
+    "authored:json-reconcile-payments",
+    "authored:locker-printed-kits",
+    "authored:marquee-cast-list"
+  ],
+  "run_seconds": 10800
+}
