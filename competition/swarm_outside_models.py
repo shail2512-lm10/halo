@@ -144,7 +144,9 @@ def post_chat(route, token, body):
         route.url + "/chat/completions", data=payload, method="POST",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
     )
-    with build_opener(_NoRedirect()).open(request, timeout=40) as response:
+    # A long generation can outlast a fixed short wait: allow roughly 20 tokens per second of slack.
+    timeout = max(40.0, body["max_tokens"] / 20)
+    with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
         content = response.read(MAX_RESPONSE_BYTES + 1)
     if len(content) > MAX_RESPONSE_BYTES:
         raise ValueError("Outside model returned more than the response byte limit")

@@ -1,59 +1,181 @@
 {
-  "provider": "baseten",
-  "model": "openai/gpt-oss-120b",
+  "added_locally": [
+    "support-credit-window",
+    "exhibit-label-dispatch"
+  ],
   "api_endpoint": "https://inference.baseten.co/v1/chat/completions",
   "author_instruction": "Create four original synthetic training task designs for a network-isolated agent with only list_files, read_file and write_file. All data must be fictional and free of identifiable people, credentials, network access, security work, and external sites. Two designs must be simulated-service workflows with semantic JSON state changes and one small ambiguous-looking edge case resolved explicitly by the instruction. Two must be artifact workflows with up to two small files and a deterministic CSV or JSON artifact involving reconciliation or filtering with tie-breaking. Include one moderately difficult and one difficult task in each family, targeting no more than 4 tool turns per role. Avoid testing whitespace or counting documentation as completion. Return only a JSON object with a 'tasks' array. Each item must have 'family' (service or artifact), 'difficulty' (medium or hard), 'slug' (lowercase hyphenated), 'statement', 'fixtures' (relative plain text filenames to text contents), 'output_path', and 'edge_cases' (list of explicit grading requirements). Keep the fixtures small and legible. Do not include executable code, reference answers, benchmark names, or copied benchmark prompts.",
-  "judge_instruction": "Act as the independent design reviewer in a new review session. Review these fictional task designs against the agent's four-turn limit with list_files, read_file, and write_file. Report if a unique output can be determined, if the formatting requirements are incidental, and whether a deterministic private grader could enforce the described semantics. Do not invent benchmark scores or reward variation. Return only JSON with a 'reviews' array of objects with slug, feasible (boolean), deterministic (boolean), and one terse reason.",
   "author_max_tokens": 5000,
-  "judge_max_tokens": 2400,
-  "reasoning_effort": "low",
-  "temperature": 0.2,
-  "usage": {
-    "author": {
-      "prompt_tokens": 326,
-      "completion_tokens": 1593,
-      "total_tokens": 1919
-    },
-    "judge": {
-      "prompt_tokens": 1686,
-      "completion_tokens": 275,
-      "total_tokens": 1961
+  "harder_tasks": {
+    "author_input": "Produce both difficult, independent designs.",
+    "author_instruction": "Design two original difficult tasks for a file-workspace agent with exactly four tool calls. One task is a fictional service state simulation and one is an artifact reconciliation. Each uses at most two small text files and at most one output file. Make each require four or more interacting business rules, out-of-order inputs or multiple revisions, deterministic tie-breaking, and exact semantic state transitions on 8 to 12 entries. Test several interacting edge cases. Difficulty should come from reasoning. Provide explicit rules sufficient for a single correct output. All cases are fictional and involve no security work, web access, credentials, personal data, or benchmark examples. Return JSON object tasks with exactly two entries. Set family to the literal string service for the first entry and artifact for the second. Each also has slug, statement, fixtures (filename to string), output_path, and rationale. Do not provide a solution or executable code. Use small integer quantities and integer times.",
+    "author_max_tokens": 5100,
+    "fixture_changes": "The checked-in tasks specify single-valued ordering and status precedence, exercise competing jobs and missing capacity, and include revised adjustments, clamping, new and removed components, and a mismatched count. The references execute these explicit rules independently.",
+    "judge_instruction": "Review these fictional exercise designs independently. For each task, trace its supplied cases enough to identify contradictions, unexercised edge cases and implicit tie-breaks. Count the interacting rules and estimate the number of file calls. Return JSON object reviews with slug, feasibility, difficulty_reason, coverage_gaps and clarifications fields. Express design judgment only, with no measured model success or reward claims.",
+    "judge_max_tokens": 5100,
+    "model": "openai/gpt-oss-120b",
+    "reasoning_effort": "low",
+    "slugs": [
+      "state-simulation-chronicle",
+      "artifact-reconciliation-matrix"
+    ],
+    "temperature": 0.3,
+    "usage": {
+      "author": {
+        "completion_tokens": 1418,
+        "prompt_tokens": 286
+      },
+      "judge": {
+        "completion_tokens": 1020,
+        "prompt_tokens": 1539
+      }
     }
   },
+  "judge_instruction": "Act as the independent design reviewer in a new review session. Review these fictional task designs against the agent's four-turn limit with list_files, read_file, and write_file. Report if a unique output can be determined, if the formatting requirements are incidental, and whether a deterministic private grader could enforce the described semantics. Do not invent benchmark scores or reward variation. Return only JSON with a 'reviews' array of objects with slug, feasible (boolean), deterministic (boolean), and one terse reason.",
+  "judge_max_tokens": 2400,
+  "model": "openai/gpt-oss-120b",
   "model_assisted": [
     "order-fulfillment-state-machine",
     "inventory-sync-conflict-resolution",
     "csv-filter-and-rank",
     "json-reconcile-payments"
   ],
-  "added_locally": [
-    "support-credit-window",
-    "exhibit-label-dispatch"
-  ],
-  "review": "The outside judge accepted the four design sketches. The checked-in fixtures resolve timestamp, tie-breaking, file workflow and coverage ambiguities and compute expected states independently.",
-  "harder_tasks": {
-    "model": "openai/gpt-oss-120b",
-    "slugs": [
-      "state-simulation-chronicle",
-      "artifact-reconciliation-matrix"
-    ],
-    "usage": {
+  "programmatic_harder": {
+    "contest": {
+      "author_input": "Produce the two independent original contest designs.",
+      "author_instruction": "Design two original difficult competitive-programming tasks for an agent that submits one Python 3 program receiving the whitespace-split input tokens and printing one line: an integer or a short string. Difficulty must come from an algorithmic idea beyond direct simulation, at the level of dynamic programming over states of a small alphabet, a sorted sweep whose tie-breaking must be reasoned out, or counting constrained objects with inclusion-exclusion. Keep n at most 2000 so a quadratic solution passes but enumeration of an exponential space fails, and include at least two edge cases (empty input, all elements equal, or an impossible instance) with well-defined answers. All data fictional; no credentials, web access, security work, personal data, or benchmark references. The statement must be complete and self-contained with the exact input format, constraints, and output specification. For each task return: slug (lowercase hyphenated), statement (120 to 220 words), public (an object with input and output, one small worked example), private (exactly two such objects covering different edge cases), fresh (an object with input only, a further valid instance), and reference (a correct simple Python solution defining exactly def solve(words): returning the printed integer or string; standard library only). Check your reference against every declared case before answering. Return only a JSON object with a tasks array.",
+      "author_max_tokens": 6000,
+      "judge_instruction": "Independently review these two competitive-programming task designs in a fresh session. For each task, re-derive the expected outputs for the public and private tests from the statement alone, then check the provided reference solution produces exactly those outputs; report every mismatch or ambiguity. Confirm the edge cases are well-defined, the answer is deterministic, and a private grader comparing printed lines exactly can enforce it. Judge whether a strong solver would still fail on roughly half of fresh instances. Return only JSON with a reviews array of objects with slug, outputs_match (boolean), deterministic (boolean), difficulty_reason, and issues (a list, empty if none).",
+      "judge_max_tokens": 5000,
+      "reasoning_effort": "low",
+      "temperature": 0.4
+    },
+    "families": {
+      "contest": 2,
+      "scientific": 4
+    },
+    "models": {
       "author": {
-        "prompt_tokens": 286,
-        "completion_tokens": 1418
+        "contest": {
+          "model": "zai-org/GLM-5.4",
+          "provider": "nebius"
+        },
+        "scientific": {
+          "model": "zai-org/GLM-5.4",
+          "provider": "nebius"
+        }
       },
-      "judge": {
-        "prompt_tokens": 1539,
-        "completion_tokens": 1020
+      "synthesis_judge": {
+        "contest": {
+          "model": "moonshotai/Kimi-K3.1-Pro",
+          "provider": "baseten"
+        },
+        "scientific": {
+          "model": "moonshotai/Kimi-K3.1-Pro",
+          "provider": "baseten"
+        }
       }
     },
-    "author_instruction": "Design two original difficult tasks for a file-workspace agent with exactly four tool calls. One task is a fictional service state simulation and one is an artifact reconciliation. Each uses at most two small text files and at most one output file. Make each require four or more interacting business rules, out-of-order inputs or multiple revisions, deterministic tie-breaking, and exact semantic state transitions on 8 to 12 entries. Test several interacting edge cases. Difficulty should come from reasoning. Provide explicit rules sufficient for a single correct output. All cases are fictional and involve no security work, web access, credentials, personal data, or benchmark examples. Return JSON object tasks with exactly two entries. Set family to the literal string service for the first entry and artifact for the second. Each also has slug, statement, fixtures (filename to string), output_path, and rationale. Do not provide a solution or executable code. Use small integer quantities and integer times.",
-    "fixture_changes": "The checked-in tasks specify single-valued ordering and status precedence, exercise competing jobs and missing capacity, and include revised adjustments, clamping, new and removed components, and a mismatched count. The references execute these explicit rules independently.",
-    "judge_instruction": "Review these fictional exercise designs independently. For each task, trace its supplied cases enough to identify contradictions, unexercised edge cases and implicit tie-breaks. Count the interacting rules and estimate the number of file calls. Return JSON object reviews with slug, feasibility, difficulty_reason, coverage_gaps and clarifications fields. Express design judgment only, with no measured model success or reward claims.",
-    "author_input": "Produce both difficult, independent designs.",
-    "author_max_tokens": 5100,
-    "judge_max_tokens": 5100,
-    "temperature": 0.3,
-    "reasoning_effort": "low"
+    "reference_changes": "The touching-segments reference counts every point segment (a point never overlaps an interval) and sweeps the positive-length segments by right endpoint. The duplicate-point private output is 3, and the hysteresis and tank statements drop quantities no output uses while the tank adds an explicit no-clamp rule.",
+    "review": "The independent judge re-derived the declared outputs: it confirmed five designs and caught the touching-segments duplicate-point case, whose declared output contradicted its own statement. Local verification then found the touching-segments author reference itself wrong on point-plus-interval instances, and corrected it; brute force over 3000 random instances now matches the checked-in reference. The four scientific references match independent implementations case for case, and the no-echo-triples counter matches exhaustive enumeration through length seven.",
+    "scientific": {
+      "author_input": "Produce the four independent original scientific designs.",
+      "author_instruction": "Design four original difficult scientific-computing tasks for an agent that submits one Python 3 program. The program receives the whitespace-split input tokens and prints one floating-point number. Difficulty must come from multi-stage reasoning, not volume: each task chains at least three interacting stages, such as a piecewise process with hysteresis, saturation or regime switches, then an accumulation or extremum with a threshold inside it, then a final transform of an intermediate quantity. Each task must include at least two degenerate or boundary situations (empty list, exact tie, a value exactly at a threshold, saturation reached) that change the answer and that a naive closed-form or single-pass formula gets wrong. All quantities are small integers or positive reals, all data fictional; no credentials, web access, security work, personal data, or references to real benchmarks or events. The statement must define every symbol, give the exact input format and constraints (n at most 2000), state that the output is one number checked with an absolute or relative error of 1e-6, and be solvable exactly by careful simulation of the given instances. For each task return: slug (lowercase hyphenated), statement (120 to 220 words, complete and self-contained), public (an object with input and output, one small worked example), private (exactly two such objects, each covering a different degenerate situation), fresh (an object with input only, a further valid instance distinct from the others), and reference (a correct simple Python solution defining exactly def solve(words): where words is the list of whitespace-split input tokens, returning the printed float; standard library only, no input or output inside the function). Check your reference against every declared case before answering. Return only a JSON object with a tasks array.",
+      "author_max_tokens": 9000,
+      "judge_instruction": "Independently review these four scientific-computing task designs in a fresh session. For each task, re-derive the expected outputs for the public and private tests from the statement alone, then check the provided reference solution produces exactly those outputs; report every mismatch or ambiguity. Confirm every symbol is defined, the degenerate situations are actually covered, the answer is deterministic, and a private grader with 1e-6 tolerance can enforce it. Judge whether a strong solver would still fail on roughly half of fresh instances. Return only JSON with a reviews array of objects with slug, outputs_match (boolean), deterministic (boolean), difficulty_reason, and issues (a list, empty if none).",
+      "judge_max_tokens": 6000,
+      "reasoning_effort": "low",
+      "temperature": 0.4
+    },
+    "usage": {
+      "contest": {
+        "author": {
+          "completion_tokens": 1803,
+          "completion_tokens_details": {
+            "accepted_prediction_tokens": null,
+            "audio_tokens": null,
+            "reasoning_tokens": 912,
+            "rejected_prediction_tokens": null
+          },
+          "prompt_cache_hit_tokens": 256,
+          "prompt_cache_miss_tokens": 37,
+          "prompt_tokens": 293,
+          "prompt_tokens_details": {
+            "audio_tokens": null,
+            "cached_tokens": 256
+          },
+          "reasoning_tokens": 912,
+          "total_tokens": 2096
+        },
+        "judge": {
+          "completion_tokens": 1607,
+          "completion_tokens_details": {
+            "accepted_prediction_tokens": 841,
+            "audio_tokens": 0,
+            "reasoning_tokens": 1349,
+            "rejected_prediction_tokens": 5279
+          },
+          "prompt_tokens": 1204,
+          "prompt_tokens_details": {
+            "audio_tokens": 0,
+            "cached_tokens": 0,
+            "image_tokens": 0
+          },
+          "total_tokens": 2811
+        }
+      },
+      "scientific": {
+        "author": {
+          "completion_tokens": 4286,
+          "completion_tokens_details": {
+            "accepted_prediction_tokens": null,
+            "audio_tokens": null,
+            "reasoning_tokens": 2118,
+            "rejected_prediction_tokens": null
+          },
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 386,
+          "prompt_tokens": 386,
+          "prompt_tokens_details": {
+            "audio_tokens": null,
+            "cached_tokens": 0
+          },
+          "reasoning_tokens": 2118,
+          "total_tokens": 4672
+        },
+        "judge": {
+          "completion_tokens": 2761,
+          "completion_tokens_details": {
+            "accepted_prediction_tokens": 1640,
+            "audio_tokens": 0,
+            "reasoning_tokens": 2207,
+            "rejected_prediction_tokens": 7320
+          },
+          "prompt_tokens": 2516,
+          "prompt_tokens_details": {
+            "audio_tokens": 0,
+            "cached_tokens": 64,
+            "image_tokens": 0
+          },
+          "total_tokens": 5277
+        }
+      }
+    }
+  },
+  "provider": "baseten",
+  "reasoning_effort": "low",
+  "review": "The outside judge accepted the four design sketches. The checked-in fixtures resolve timestamp, tie-breaking, file workflow and coverage ambiguities and compute expected states independently.",
+  "temperature": 0.2,
+  "usage": {
+    "author": {
+      "completion_tokens": 1593,
+      "prompt_tokens": 326,
+      "total_tokens": 1919
+    },
+    "judge": {
+      "completion_tokens": 275,
+      "prompt_tokens": 1686,
+      "total_tokens": 1961
+    }
   }
 }

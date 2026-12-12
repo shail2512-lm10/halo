@@ -69,36 +69,35 @@ _SCIENTIFIC_TRAIN = (
         "3 28 2\n0 -5\n3 12\n1 41",
     ),
     _Problem(
-        "drain-field-equilibrium",
-        "A reservoir receives a steady inflow q, a positive real. Water leaves through n (1..8) outlets; "
-        "outlet i has a distinct nonnegative sill height s_i and a positive conductance k_i. While the "
-        "water level h exceeds a sill, that outlet passes k_i*sqrt(h-s_i) units of flow per minute. The "
-        "level settles exactly where the total outflow equals q. Read q, then n, then n pairs of s_i and "
-        "k_i. Print the equilibrium level h.",
+        "hysteresis-heater-sum",
+        "A heater-controlled chamber is simulated over discrete steps. The input is: two positive "
+        "reals L and H with L < H (the lower and upper temperature thresholds), a real S (the sum "
+        "threshold), an integer n (0 <= n <= 2000), and then n positive reals t_1..t_n, the measured "
+        "temperatures. The heater starts OFF. At each step i the state may switch: if the heater is "
+        "OFF and t_i < L it turns ON; if the heater is ON and t_i > H it turns OFF; otherwise the "
+        "state is unchanged. Comparisons are strict, so a temperature exactly equal to L or H never "
+        "causes a switch. After the state update, the effective temperature e_i = t_i + 3 if the "
+        "heater is ON, otherwise e_i = t_i. Let T = e_1 + ... + e_n. The output is 1.1*T if "
+        "T > S, otherwise 0.9*T; if n = 0 then T = 0 and the output is 0.0. Hysteresis means the "
+        "state depends on the full history, not just the current temperature.",
         """
-                from math import sqrt
-
-                def solve(words):
-                    q, n = float(words[0]), int(words[1])
-                    values = list(map(float, words[2:]))
-                    sills, conductance = values[0::2], values[1::2]
-
-                    def outflow(level):
-                        return sum(k * sqrt(level - s) for s, k in zip(sills, conductance) if level > s)
-
-                    low, high = 0.0, max(sills) + (q / sum(conductance)) ** 2 + 1.0
-                    for _ in range(200):
-                        middle = (low + high) / 2
-                        if outflow(middle) < q:
-                            low = middle
-                        else:
-                            high = middle
-                    return (low + high) / 2
-
+        def solve(words):
+            low, high, total, n = float(words[0]), float(words[1]), float(words[2]), int(words[3])
+            readings = [float(w) for w in words[4:4 + n]]
+            on, effective = False, 0.0
+            for t in readings:
+                if not on and t < low:
+                    on = True
+                elif on and t > high:
+                    on = False
+                effective += t + (3.0 if on else 0.0)
+            if n == 0:
+                return 0.0
+            return effective * 1.1 if effective > total else effective * 0.9
         """,
-        ("6\n2\n0 2\n4 1", "5.602721371823"),
-        (("3\n1\n0 2", "2.25"), ("10\n3\n0 1\n2 1\n9 4", "10.003984464111")),
-        "0.5\n2\n0 1\n1 1",
+        ("10 20 100 3 5 15 25", "45.9"),
+        (("10 20 0 1 10", "11.0"), ("10 20 5 0", "0.0")),
+        "8 16 50 4 1 9 20 3",
     ),
     _Problem(
         "sonar-ray-crossing",
@@ -329,30 +328,37 @@ _SCIENTIFIC_TRAIN = (
         "4 31\n10 190 225 281",
     ),
     _Problem(
-        "boiling-curve-crossing",
-        "A heater calibration maps power to steady temperature with a continuous piecewise-linear "
-        "curve through n pairs (power, temperature). Both coordinates strictly increase in the "
-        "given order. Input begins with n (2..1000) and target temperature T, then the pairs. "
-        "Print the corresponding power by linear interpolation. Outside the covered range, use "
-        "the power of the nearest endpoint.",
+        "saturating-tank-drain",
+        "A tank receives inflows over discrete steps and drains under two regimes. The input is: "
+        "positive reals C (capacity), D (drain regime threshold), R and r with r < R (large and "
+        "small drain amounts), an integer n (0 <= n <= 2000), then n positive reals a_1..a_n (inflow "
+        "volumes). The tank volume v starts at 0. At each step i, first add the inflow: v = min(v + "
+        "a_i, C). Then drain: if v > D strictly, subtract R; otherwise subtract r (comparison is "
+        "strict, so v exactly equal to D uses the small drain r). The drain is a plain subtraction: "
+        "the volume may become negative and must not be clamped to zero. Let M be the maximum value "
+        "of v immediately after any inflow addition (before draining), over all steps, and let "
+        "v_final be the volume after the last step's drain. The output is v_final + (M - D) if "
+        "M > D, otherwise v_final * 0.5. If n = 0, the output is 0.0. The clamping at C, the strict "
+        "threshold at D, and the maximum over pre-drain values interact: a formula that ignores the "
+        "order of add, clamp, and drain is wrong.",
         """
-        from bisect import bisect_left
-
         def solve(words):
-            target = float(words[1])
-            power = list(map(float, words[2::2]))
-            temp = list(map(float, words[3::2]))
-            right = bisect_left(temp, target)
-            if right == 0:
-                return power[0]
-            if right == len(temp):
-                return power[-1]
-            fraction = (target - temp[right - 1]) / (temp[right] - temp[right - 1])
-            return power[right - 1] + fraction * (power[right] - power[right - 1])
+            capacity, threshold, large, small, n = (
+                float(words[0]), float(words[1]), float(words[2]), float(words[3]), int(words[4]),
+            )
+            inflows = [float(w) for w in words[5:5 + n]]
+            volume, peak = 0.0, 0.0
+            for inflow in inflows:
+                volume = min(volume + inflow, capacity)
+                peak = max(peak, volume)
+                volume = volume - large if volume > threshold else volume - small
+            if n == 0:
+                return 0.0
+            return volume + (peak - threshold) if peak > threshold else volume * 0.5
         """,
-        ("3 50\n0 10\n4 30\n7 70", "5.5"),
-        (("2 20\n7 21\n8 25", "7.0"), ("2 29\n7 21\n8 25", "8.0")),
-        "4 40\n2 15\n7 25\n13 40\n19 62",
+        ("10 6 4 1 3 5 4 8", "10.0"),
+        (("5 3 2 1 1 5", "5.0"), ("9 4 3 1 1 4", "1.5")),
+        "12 5 3 2 4 6 6 1 9",
     ),
     _Problem(
         "radiometer-phase",
@@ -427,34 +433,41 @@ _SCIENTIFIC_TRAIN = (
         "3\n0.2 0.001\n15 5\n0.8 0.02",
     ),
     _Problem(
-        "wavefront-path-delay",
-        "A survey pulse enters a stack of n (1..8) plane-parallel layers at angle a degrees from the "
-        "vertical. Layer i has positive thickness h_i and positive propagation speed v_i, and the ray "
-        "crosses every layer. Refraction holds sin(theta_i)/v_i constant across the stack, where "
-        "theta_i is the ray angle from the vertical in layer i and theta_1 equals a. Read a, then n, "
-        "then n pairs of h_i and v_i. Print the total travel time through the stack. If the invariant "
-        "would need sin(theta_i) beyond 1 in any layer, print -1 instead.",
+        "charge-discharge-cycles",
+        "A battery undergoes an alternating charge/discharge process. The input is: a positive real "
+        "T (the full threshold) and an integer n (0 <= n <= 2000), followed by n positive reals "
+        "p_1..p_n. The battery level b starts at 0 and the mode starts as CHARGE. At step i: in "
+        "CHARGE mode, add p_i to b, and if b >= T (equality counts) switch to DISCHARGE mode. In "
+        "DISCHARGE mode, subtract p_i from b; if the result is <= 0, set b exactly to 0, switch back "
+        "to CHARGE, and count one completed cycle. Let c be the number of completed cycles, M the "
+        "maximum value of b observed after any step, and m the minimum value of b observed after any "
+        "step. The output is M * (1 + 0.1*c) if c > 0, otherwise 2*m. If n = 0 the output is 0.0. "
+        "Reaching exactly T triggers the switch, and a discharge landing exactly on 0 both clamps "
+        "the level and completes a cycle. Because the mode depends on the full history of levels, no "
+        "per-step formula reproduces the process.",
         """
-                from math import asin, cos, radians, sin
-
-                def solve(words):
-                    angle, n = float(words[0]), int(words[1])
-                    values = list(map(float, words[2:]))
-                    layers = list(zip(values[0::2], values[1::2]))
-                    invariant = sin(radians(angle)) / layers[0][1]
-                    delay = 0.0
-                    for thickness, speed in layers:
-                        sine = invariant * speed
-                        if sine > 1.0:
-                            return -1.0
-                        theta = asin(sine)
-                        delay += thickness / (speed * cos(theta))
-                    return delay
-
+        def solve(words):
+            full, n = float(words[0]), int(words[1])
+            pulses = [float(w) for w in words[2:2 + n]]
+            level, charging, cycles, peak, lowest = 0.0, True, 0, 0.0, None
+            for pulse in pulses:
+                if charging:
+                    level += pulse
+                    if level >= full:
+                        charging = False
+                else:
+                    level -= pulse
+                    if level <= 0:
+                        level, charging, cycles = 0.0, True, cycles + 1
+                peak = max(peak, level)
+                lowest = level if lowest is None else min(lowest, level)
+            if n == 0:
+                return 0.0
+            return peak * (1.0 + 0.1 * cycles) if cycles else 2.0 * lowest
         """,
-        ("0\n2\n1 2\n1 4", "0.75"),
-        (("30\n2\n1 1\n1 1.5", "2.162605799737"), ("45\n3\n2 1\n3 2\n1 3", "-1.0")),
-        "80\n2\n1 2\n1 1",
+        ("10 4 6 6 4 12", "13.2"),
+        (("5 2 5 3", "4.0"), ("9 0", "0.0")),
+        "7 5 4 5 9 2 8",
     ),
     _Problem(
         "radioactive-two-stage-counter",
@@ -553,39 +566,37 @@ _SCIENTIFIC_TRAIN = (
         "3\n11 0.4 -8\n0.7 4.2 0\n7 2.1 39",
     ),
     _Problem(
-        "silo-smoothed-peak",
-        "A grain silo fill-rate record starts at minute t0 and covers k (1..100) consecutive intervals. "
-        "Read t0, then k, then the k strictly increasing interval end minutes e_1..e_k, where interval "
-        "i runs from e_{i-1} to e_i with e_0 = t0. Then read k triples p_i q_i r_i: on interval i the "
-        "fill rate at minute t is p_i*(t-e_{i-1})^2 + q_i*(t-e_{i-1}) + r_i, with real coefficients and "
-        "p_i possibly zero. Print the highest fill rate reached at any point of the record.",
+        "batch-buffer-dispatch",
+        "A buffer collects item sizes and dispatches in batches. The input is: a positive real B "
+        "(the dispatch threshold) and an integer n (0 <= n <= 2000), followed by n positive reals "
+        "s_1..s_n. The pending amount starts at 0. For each item i, add s_i to pending; then, if "
+        "pending >= B (equality counts), dispatch the entire pending amount: record it as one load, "
+        "reset pending to 0, and count one dispatch. After all items, let d be the number of "
+        "dispatches and let L_max and L_min be the largest and smallest recorded loads. If d = 0, "
+        "the output is 0.5 * pending (the undelivered leftover). Otherwise the output is (L_max + "
+        "L_min) / 2 + 0.5 * d. If n = 0 the output is 0.0. A pending amount exactly equal to B "
+        "triggers a dispatch, an overshoot produces a load larger than B, and a final leftover below "
+        "B is never dispatched. The partition into batches depends on where the running sum crosses "
+        "the threshold, so the loads cannot be read off the items independently.",
         """
-                def solve(words):
-                    k = int(words[1])
-                    values = list(map(float, words[2:]))
-                    knots = [float(words[0])] + values[:k]
-                    coefficients = values[k:]
-                    best = float("-inf")
-                    for index in range(k):
-                        start, end = knots[index], knots[index + 1]
-                        p, q, r = coefficients[3 * index:3 * index + 3]
-
-                        def rate(minute, start=start, p=p, q=q, r=r):
-                            offset = minute - start
-                            return p * offset * offset + q * offset + r
-
-                        candidates = [rate(start), rate(end)]
-                        vertex = start - q / (2 * p) if p else None
-                        if vertex is not None and start <= vertex <= end:
-                            candidates.append(rate(vertex))
-                        best = max(best, max(candidates))
-                    return best
-
+        def solve(words):
+            threshold, n = float(words[0]), int(words[1])
+            sizes = [float(w) for w in words[2:2 + n]]
+            pending, loads = 0.0, []
+            for size in sizes:
+                pending += size
+                if pending >= threshold:
+                    loads.append(pending)
+                    pending = 0.0
+            if not loads:
+                return pending * 0.5
+            return (max(loads) + min(loads)) / 2.0 + 0.5 * len(loads)
         """,
-        ("0 2 10 20 -1 8 0 1 12 0", "220.0"),
-        (("0 1 5 0 0 4", "4.0"), ("0 1 10 -1 10 25", "50.0")),
-        "0 3 4 8 12 1 -6 10 0 0 5 2 -8 0",
+        ("10 4 4 6 7 3", "11.0"),
+        (("8 3 8 1 2", "8.5"), ("6 0", "0.0")),
+        "15 5 6 9 4 7 20",
     ),
+
 )
 
 
@@ -715,27 +726,34 @@ _SCIENTIFIC_VALID = (
 
 _CONTEST_TRAIN = (
     _Problem(
-        "gallery-wall-spans",
-        "A gallery places signs in one row. Its left and right wall ends each need a gap of at "
-        "least g, and each adjacent pair of signs needs a gap of at least g. Given widths in "
-        "their mandatory order, split them across as few identical walls of width W as possible. "
-        "The first line is n W g, followed by n positive integer widths, with 1<=n<=200000, "
-        "positive integer W, and nonnegative integer g. Every sign fits alone on a wall. "
-        "Print the minimum number of nonempty walls.",
+        "no-echo-triples",
+        "A string s of length n over the alphabet {0,1,2} is echo-free if it never happens that "
+        "s[i] = s[i+2] for any index i with 0 <= i <= n-3: no three consecutive characters may have "
+        "equal first and last characters, so substrings like 010, 121, 202 are forbidden, while 012, "
+        "001, 112 are fine. Adjacent equal characters are allowed. Count the echo-free strings of "
+        "length n. The input is a single integer n with 0 <= n <= 2000, and the empty string counts "
+        "as one echo-free string. Print the count modulo 998244353.",
         """
         def solve(words):
-            _, width, gap, *signs = map(int, words)
-            walls, used = 1, gap
-            for sign in signs:
-                if used + sign + gap > width:
-                    walls += 1
-                    used = gap
-                used += sign + gap
-            return walls
+            n = int(words[0])
+            if n == 0:
+                return 1
+            if n == 1:
+                return 3
+            dp = {(a, b): 1 for a in range(3) for b in range(3)}
+            for _ in range(2, n):
+                table = {}
+                for (a, b), count in dp.items():
+                    for c in range(3):
+                        if c != a:
+                            key = (b, c)
+                            table[key] = (table.get(key, 0) + count) % 998244353
+                dp = table
+            return sum(dp.values()) % 998244353
         """,
-        ("4 10 1\n3 4 2 3", "2"),
-        (("4 10 2\n6 6 6 6", "4"), ("3 11 0\n3 2 6", "1")),
-        "5 14 2\n1 4 3 4 1",
+        ("3", "18"),
+        (("0", "1"), ("4", "36")),
+        "7",
     ),
     _Problem(
         "tram-transfer-points",
@@ -791,25 +809,33 @@ _CONTEST_TRAIN = (
         "5\n-50 2 3 -4 5",
     ),
     _Problem(
-        "marquee-fold-indices",
-        "Two rows of a marquee must remain mirror-aligned. The marquee displays a string of n "
-        "characters over the alphabet a,b,c and question mark. Each question mark can be replaced "
-        "with any one of a,b,c. Read n and the string and print the number of distinct replacements "
-        "that make it a palindrome, modulo 1,000,000,007. The length is 1 through 200000.",
+        "touching-segments",
+        "You are given n closed segments on a line, the i-th being [l_i, r_i] with l_i <= r_i. A "
+        "set of segments is compatible if any two segments in it intersect in at most one point: "
+        "they may touch at a shared endpoint but must not overlap over an interval of positive "
+        "length. Point segments with l_i = r_i are allowed and overlap nothing. Find the maximum "
+        "size of a compatible subset. The first token is an integer n (0 <= n <= 2000), then 2n "
+        "integers l_1 r_1 l_2 r_2 ... l_n r_n with -10^9 <= l_i <= r_i <= 10^9. For n = 0 the "
+        "answer is 0. Print the maximum number of pairwise compatible segments. A plain sweep that "
+        "treats point segments like intervals gives wrong answers; reason about which pairs "
+        "actually conflict.",
         """
         def solve(words):
-            text = words[1]
-            choices = 0
-            for left, right in zip(text[:(len(text) + 1) // 2], reversed(text)):
-                if left == right == "?":
-                    choices += 1
-                elif left != "?" and right != "?" and left != right:
-                    return 0
-            return pow(3, choices, 1_000_000_007)
+            n = int(words[0])
+            values = [int(w) for w in words[1:1 + 2 * n]]
+            segments = list(zip(values[0::2], values[1::2]))
+            points = [l for l, r in segments if l == r]
+            spans = sorted(((l, r) for l, r in segments if l < r), key=lambda span: (span[1], span[0]))
+            count, last = len(points), None
+            for l, r in spans:
+                if last is None or l >= last:
+                    count += 1
+                    last = r
+            return count
         """,
-        ("5\n?a?b?", "0"),
-        (("1\n?", "3"), ("6\n??c???", "9")),
-        "9\n???c?c???",
+        ("4\n1 3\n2 5\n3 4\n5 7", "3"),
+        (("0", "0"), ("3\n2 2\n2 2\n2 2", "3")),
+        "5\n-5 -1\n-1 0\n0 4\n4 4\n10 20",
     ),
     _Problem(
         "archive-bundle-pairs",

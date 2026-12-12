@@ -18,10 +18,58 @@ def _request(instruction, data, *, max_tokens, temperature, reasoning_effort):
     }
 
 
+_TASK_KEYS = {"slug", "statement", "public", "private", "fresh", "reference"}
+
+
+def _checked_tasks(reply, expected, family):
+    candidates = json.loads(reply["choices"][0]["message"]["content"])
+    tasks = candidates["tasks"]
+    slugs = {task["slug"] for task in tasks}
+    if len(tasks) != expected or len(slugs) != expected or any(set(task) != _TASK_KEYS for task in tasks):
+        raise ValueError(f"Expected {expected} distinct complete {family} task proposals")
+    for task in tasks:
+        task["family"] = family
+    return tasks
+
+
+def _checked_reviews(reply, slugs):
+    reviews = json.loads(reply["choices"][0]["message"]["content"])
+    if len(reviews["reviews"]) != len(slugs) or {review["slug"] for review in reviews["reviews"]} != slugs:
+        raise ValueError("Expected one independent review for each proposal")
+    return reviews["reviews"]
+
+
+def _generate_programs(config, authors, judges, routes):
+    """Author and independently review harder scientific and contest program tasks."""
+    result = {"tasks": [], "reviews": [], "author": {}, "judge": {}, "usage": {}}
+    for family, expected in config["families"].items():
+        section = config[family]
+        settings = {name: section[name] for name in ("temperature", "reasoning_effort")}
+        author, author_reply = routes.run(authors, _request(
+            section["author_instruction"],
+            section.get("author_input", "Generate the independent original designs."),
+            max_tokens=section["author_max_tokens"], **settings,
+        ))
+        tasks = _checked_tasks(author_reply, expected, family)
+        judge, judge_reply = routes.run(judges, _request(
+            section["judge_instruction"], json.dumps({"tasks": tasks}),
+            max_tokens=section["judge_max_tokens"], **settings,
+        ), exclude=author.identity)
+        result["tasks"].extend(tasks)
+        result["reviews"].extend(_checked_reviews(judge_reply, {task["slug"] for task in tasks}))
+        result["author"][family] = {"provider": author.provider, "model": author.model}
+        result["judge"][family] = {"provider": judge.provider, "model": judge.model}
+        result["usage"][family] = {"author": author_reply.get("usage"), "judge": judge_reply.get("usage")}
+    result["provider_accounting"] = routes.snapshot()
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--harder", action="store_true", help="Request the scheduling and reconciliation designs")
+    mode.add_argument("--programs", action="store_true", help="Request harder scientific and contest program designs")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--harder", action="store_true", help="Request the scheduling and reconciliation designs")
     parser.add_argument(
         "--outside-models", type=Path, default=OUTSIDE_MODELS,
         help="JSON lists named author and synthesis_judge, in fallback order",
@@ -30,6 +78,14 @@ def main():
     if args.out.exists():
         parser.error("choose a new output file")
     config = json.loads(PROVENANCE.read_text())
+    if args.programs:
+        authors = load_models(args.outside_models, "author")
+        judges = load_models(args.outside_models, "synthesis_judge")
+        routes = OutsideModels(authors + judges)
+        with args.out.open("x") as stream:
+            json.dump(_generate_programs(config["programmatic_harder"], authors, judges, routes), stream, indent=2)
+            stream.write("\n")
+        return
     if args.harder:
         config = config["harder_tasks"]
     settings = {name: config[name] for name in ("temperature", "reasoning_effort")}
