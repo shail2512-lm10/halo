@@ -1,0 +1,53 @@
+{
+  "block": [
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "repository",
+    "terminal",
+    "scientific",
+    "contest",
+    "service",
+    "artifact",
+    "contest",
+    "scientific"
+  ],
+  "blocks": 1,
+  "extra_families": [
+    "contest",
+    "scientific"
+  ],
+  "optimizer_steps": 5,
+  "priority_problems": [
+    "authored:batch-buffer-dispatch",
+    "authored:charge-discharge-cycles",
+    "authored:hysteresis-heater-sum",
+    "authored:saturating-tank-drain",
+    "authored:no-echo-triples",
+    "authored:touching-segments",
+    "codeforces:1111C",
+    "codeforces:114D",
+    "authored:library-affixes",
+    "authored:meter-baseline",
+    "authored:parcel-free-space",
+    "authored:launch-blank-rows",
+    "authored:leaf-size-highwater",
+    "authored:ledger-pair-swap",
+    "authored:curbside-arrival",
+    "authored:desk-hours-exception",
+    "authored:edition-inventory-lock",
+    "authored:field-kitchen-order",
+    "authored:gallery-object-labels",
+    "authored:garden-board-grid"
+  ],
+  "run_seconds": 10800
+}
