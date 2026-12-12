@@ -68,11 +68,18 @@ def development(checkpoint, data, preflight, calibration, prompt_cache, seconds,
     servers = []
     pilot = None
     try:
+        # The pinned revision check reads the served path as snapshots/<name>: expose the checkpoint that way.
+        snap_root = Path("/tmp/snapshots")
+        snap_root.mkdir(exist_ok=True)
+        served_path = snap_root / checkpoint
+        if served_path.exists():
+            served_path.unlink()
+        served_path.symlink_to(model, target_is_directory=True)
         for index in range(2):
             port = 8000 + index
             servers.append(subprocess.Popen(
                 [
-                    SERVE_PYTHON, "-c", "from vllm.entrypoints.cli.main import main; main()", "serve", str(model),
+                    SERVE_PYTHON, "-c", "from vllm.entrypoints.cli.main import main; main()", "serve", str(served_path),
                     "--served-model-name", checkpoint, "--host", "127.0.0.1", "--port", str(port),
                     "--tensor-parallel-size", "1", "--return-tokens-as-token-ids", "--logprobs-mode", "processed_logprobs",
                     "--generation-config", "vllm", "--moe-backend", "triton", "--enable-auto-tool-choice",
@@ -95,11 +102,11 @@ def development(checkpoint, data, preflight, calibration, prompt_cache, seconds,
             cwd=workspace, env={**env, "PYTHONPATH": str(workspace)},
         )
     finally:
-        if pilot is not None and pilot.returncode:
-            print("development pilot failed with status", pilot.returncode)
         for server in reversed(servers):
             _stop_process(server)
         volume.commit()
+    if pilot is None or pilot.returncode:
+        raise RuntimeError(f"the development pilot failed with status {None if pilot is None else pilot.returncode}")
 
 
 @app.local_entrypoint()
