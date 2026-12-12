@@ -433,41 +433,42 @@ _SCIENTIFIC_TRAIN = (
         "3\n0.2 0.001\n15 5\n0.8 0.02",
     ),
     _Problem(
-        "charge-discharge-cycles",
-        "A battery undergoes an alternating charge/discharge process. The input is: a positive real "
-        "T (the full threshold) and an integer n (0 <= n <= 2000), followed by n positive reals "
-        "p_1..p_n. The battery level b starts at 0 and the mode starts as CHARGE. At step i: in "
-        "CHARGE mode, add p_i to b, and if b >= T (equality counts) switch to DISCHARGE mode. In "
-        "DISCHARGE mode, subtract p_i from b; if the result is <= 0, set b exactly to 0, switch back "
-        "to CHARGE, and count one completed cycle. Let c be the number of completed cycles, M the "
-        "maximum value of b observed after any step, and m the minimum value of b observed after any "
-        "step. The output is M * (1 + 0.1*c) if c > 0, otherwise 2*m. If n = 0 the output is 0.0. "
-        "Reaching exactly T triggers the switch, and a discharge landing exactly on 0 both clamps "
-        "the level and completes a cycle. Because the mode depends on the full history of levels, no "
-        "per-step formula reproduces the process.",
+        "lcg-window-max-threshold",
+        "You are given integers n, s, a, c, m, w, t with n >= 0, 0 <= s < m, 0 <= a, c < m, m >= 2, and w >= 1. "
+        "Define x_0 = s and x_i = (a * x_{i-1} + c) mod m for i = 1 .. n, and let v_i = x_i. Consider every "
+        "contiguous window of exactly w consecutive values v_j .. v_{j+w-1} for j = 1 .. n-w+1; if n < w there "
+        "are no windows. For each window let M be the maximum value in it. If M >= t, add M to an integer "
+        "score; otherwise subtract (t - M) from the score. A maximum exactly equal to t counts as reaching "
+        "the threshold. The score starts at 0. Print score / (n - w + 1) as a floating-point number when at "
+        "least one window exists, and print 0.0 when n < w (including n = 0). Since n can be as large as "
+        "200000 and w can be as large as n, you must compute all window maxima in O(n) total time, for "
+        "example with a monotone deque; recomputing each window's maximum independently is quadratic and "
+        "too slow. The input is one line of seven whitespace-separated integers: n s a c m w t.",
         """
+        from collections import deque
+
         def solve(words):
-            full, n = float(words[0]), int(words[1])
-            pulses = [float(w) for w in words[2:2 + n]]
-            level, charging, cycles, peak, lowest = 0.0, True, 0, 0.0, None
-            for pulse in pulses:
-                if charging:
-                    level += pulse
-                    if level >= full:
-                        charging = False
-                else:
-                    level -= pulse
-                    if level <= 0:
-                        level, charging, cycles = 0.0, True, cycles + 1
-                peak = max(peak, level)
-                lowest = level if lowest is None else min(lowest, level)
-            if n == 0:
+            n, s, a, c, m, w, t = (int(x) for x in words[:7])
+            if n < w:
                 return 0.0
-            return peak * (1.0 + 0.1 * cycles) if cycles else 2.0 * lowest
+            window = deque()
+            score = 0
+            x = s
+            for i in range(1, n + 1):
+                x = (a * x + c) % m
+                while window and window[0][0] <= i - w:
+                    window.popleft()
+                while window and window[-1][1] <= x:
+                    window.pop()
+                window.append((i, x))
+                if i >= w:
+                    best = window[0][1]
+                    score += best if best >= t else best - t
+            return score / (n - w + 1)
         """,
-        ("10 4 6 6 4 12", "13.2"),
-        (("5 2 5 3", "4.0"), ("9 0", "0.0")),
-        "7 5 4 5 9 2 8",
+        ("6 1 5 3 16 2 10", "11.8"),
+        (("3 1 5 3 16 5 10", "0.0"), ("200000 5 0 9 1000000007 100000 9", "9.0")),
+        "120000 7 31 17 1000000003 50000 400",
     ),
     _Problem(
         "radioactive-two-stage-counter",
@@ -566,35 +567,36 @@ _SCIENTIFIC_TRAIN = (
         "3\n11 0.4 -8\n0.7 4.2 0\n7 2.1 39",
     ),
     _Problem(
-        "batch-buffer-dispatch",
-        "A buffer collects item sizes and dispatches in batches. The input is: a positive real B "
-        "(the dispatch threshold) and an integer n (0 <= n <= 2000), followed by n positive reals "
-        "s_1..s_n. The pending amount starts at 0. For each item i, add s_i to pending; then, if "
-        "pending >= B (equality counts), dispatch the entire pending amount: record it as one load, "
-        "reset pending to 0, and count one dispatch. After all items, let d be the number of "
-        "dispatches and let L_max and L_min be the largest and smallest recorded loads. If d = 0, "
-        "the output is 0.5 * pending (the undelivered leftover). Otherwise the output is (L_max + "
-        "L_min) / 2 + 0.5 * d. If n = 0 the output is 0.0. A pending amount exactly equal to B "
-        "triggers a dispatch, an overshoot produces a load larger than B, and a final leftover below "
-        "B is never dispatched. The partition into batches depends on where the running sum crosses "
-        "the threshold, so the loads cannot be read off the items independently.",
+        "lcg-regime-reset-accumulator",
+        "You are given integers n, s, a, c, m, t with n >= 0, 0 <= s < m, 0 <= a, c < m, and m >= 2. Define the "
+        "derived sequence x_0 = s and x_i = (a * x_{i-1} + c) mod m for i = 1 .. n. Process the values v_i = "
+        "x_i for i = 1 .. n in order, maintaining an integer accumulator A, initially 0, and a counter k, "
+        "initially 0. For each value v: if v > t, add v to A; if v == t, set A to 0 and increment k (an "
+        "exact hit on the threshold is a reset, not an addition); if v < t, subtract v from A, and if the "
+        "result is negative, set A to 0 and increment k. After all n values, print A / (k + 1) as a "
+        "floating-point number. When n = 0 no values are processed, so the result is 0 / 1 = 0.0. Because n "
+        "may be as large as 200000, the pass must be a single linear scan; recomputing the accumulator from "
+        "scratch after each step is quadratic and too slow. The input is one line of six whitespace-separated "
+        "integers: n s a c m t.",
         """
         def solve(words):
-            threshold, n = float(words[0]), int(words[1])
-            sizes = [float(w) for w in words[2:2 + n]]
-            pending, loads = 0.0, []
-            for size in sizes:
-                pending += size
-                if pending >= threshold:
-                    loads.append(pending)
-                    pending = 0.0
-            if not loads:
-                return pending * 0.5
-            return (max(loads) + min(loads)) / 2.0 + 0.5 * len(loads)
+            n, s, a, c, m, t = (int(w) for w in words[:6])
+            accumulator, resets, value = 0, 0, s
+            for _ in range(n):
+                value = (a * value + c) % m
+                if value > t:
+                    accumulator += value
+                elif value == t:
+                    accumulator, resets = 0, resets + 1
+                else:
+                    accumulator -= value
+                    if accumulator < 0:
+                        accumulator, resets = 0, resets + 1
+            return accumulator / (resets + 1)
         """,
-        ("10 4 4 6 7 3", "11.0"),
-        (("8 3 8 1 2", "8.5"), ("6 0", "0.0")),
-        "15 5 6 9 4 7 20",
+        ("5 1 5 3 16 8", "14.0"),
+        (("0 1 5 3 16 8", "0.0"), ("200000 12345 0 7 1000000007 3", "1400000.0")),
+        "150000 42 65537 99991 1000000007 500000",
     ),
 
 )
