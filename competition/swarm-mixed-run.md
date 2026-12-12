@@ -104,6 +104,8 @@ python -m competition.swarm_mixed_pilot --data "$MIXED_DATA" --preflight "$DEV_P
 
 Pass the resulting `groups.json` files as repeated `--development` arguments to `competition.swarm_mixture`. It verifies that all candidates used the same frozen inputs and picks the earlier step on a tie.
 
+The measured selection: `swarm-native-swarm-block4-20261212-012528-step-5` at macro-average 0.9097 over `swarm-native-swarm-block5-20261212-034217-step-5` at 0.8819. Both candidates were scored solo on the identical frozen split (matching selection, data, calibration, preflight and prompt-cache digests and the pinned seed protocol; every one of the 144 teams returned a grade on each arm). Two earlier parallel scoring attempts were discarded: running both arms at once exhausted the White Circle grader's retries and left 45 and 11 teams without a verdict, so each candidate was re-run alone with zero missing grades. The selection key in `swarm_mixture` collides when two candidates share a step number across runs, so the frozen-input and completeness checks and the macro-average were computed from the same recorded files rather than through the tool's driver. Block five traded repository and artifact accuracy for service and terminal; the earlier checkpoint keeps the better average and is the final model.
+
 ### Held-out benchmarks
 
 Run the LiveCodeBench scoring command from [the submission description](SUBMISSION.md) once a pinned Halo vLLM replica is serving locally. Candidate programs run in a Bubblewrap jail. The outer grader compares each output with the expected output. Save each seed and workflow in its own output directory.
