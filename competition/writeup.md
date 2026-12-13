@@ -48,5 +48,6 @@ Training, dataset construction, calibration and the checkpoint selection are doc
 - **Modal**: all five training blocks, the development-split scoring runs, and the compact H200 replicas that served both arms of the held-out evaluation (roughly 60 H200 GPU-hours in total).
 - **Baseten**: data authoring and independent review via configured model routes (`openai/gpt-oss-120b`, `moonshotai/Kimi-K3.1-Pro`); about $0.09 of inference.
 - **Nebius (Token Factory)**: second-round data authoring (`zai-org/GLM-5.4`); about $0.05 of inference.
+- **Lovable**: hosts the interactive demo of these results ([halo-swarm-ft.lovable.app](https://halo-swarm-ft.lovable.app)).
 - **Daytona**: fresh workspace sandboxes for every training and development scoring session.
 - **White Circle**: policy grading and the environment calibration for all workspace families.
